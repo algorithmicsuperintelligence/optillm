@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """
-Regression tests for issue #350: pass-through requests must carry the
-max_completion_tokens the client sent and not add a max_tokens copy.
+Regression tests for completion-token limits and local token scores.
 """
 
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import torch
+from transformers import BatchEncoding
+
 import optillm.server as server
-from optillm.inference import InferenceClient
+from optillm.inference import InferenceClient, InferencePipeline
 from optillm.plugins import proxy_plugin
 from optillm.plugins.proxy.config import ProxyConfig
 
@@ -123,6 +126,61 @@ class TestLocalInference(unittest.TestCase):
 
     def test_max_tokens_still_limits_generation(self):
         self.assertEqual(self.generated_limit(max_tokens=99), 99)
+
+
+class TestLocalGeneratedTokenScores(unittest.TestCase):
+    def test_token_limits_preserve_alignment_of_returned_scores(self):
+        prompt_ids = [0, 1]
+        completion_ids = [2, 3]
+        token_text = ["<s>", "prompt", "first", " last"]
+        logits = torch.tensor([[[0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 3.0, 0.0], [2.0, 0.0, 0.0, 1.0]]])
+
+        pipeline = InferencePipeline.__new__(InferencePipeline)
+        pipeline.tokenizer = MagicMock(
+            pad_token="<s>",
+            pad_token_id=0,
+            eos_token_id=None,
+            return_value=BatchEncoding({"input_ids": torch.tensor([prompt_ids])}),
+        )
+        pipeline.tokenizer.decode.side_effect = lambda tokens, **_: "".join(
+            token_text[int(token)] for token in tokens
+        )
+        pipeline.current_model = MagicMock(
+            device=torch.device("cpu"),
+            generation_config=None,
+        )
+
+        for limit in (1, 2):
+            with self.subTest(limit=limit):
+                sequence = torch.tensor([prompt_ids + completion_ids[:limit]])
+                pipeline.current_model.generate.return_value = SimpleNamespace(sequences=sequence)
+                pipeline.current_model.return_value = SimpleNamespace(
+                    logits=logits[:, :sequence.shape[1]]
+                )
+
+                texts, counts, logprobs = pipeline.generate(
+                    "prompt",
+                    {"max_new_tokens": limit, "logprobs": True, "top_logprobs": 1},
+                )
+
+                rows = logprobs[0]["content"]
+                self.assertEqual(counts, [limit])
+                self.assertEqual(texts, ["".join(token_text[2:2 + limit])])
+                self.assertEqual([row["token"] for row in rows], token_text[2:2 + limit])
+                for offset, row in enumerate(rows):
+                    expected_scores = torch.log_softmax(logits[0, 1 + offset], dim=-1)
+                    token_id = completion_ids[offset]
+                    self.assertIsNotNone(row["logprob"])
+                    self.assertAlmostEqual(
+                        row["logprob"], expected_scores[token_id].item(), places=6
+                    )
+                    alternative = (1, 0)[offset]
+                    self.assertEqual(list(row["top_logprobs"]), [token_text[alternative]])
+                    self.assertAlmostEqual(
+                        row["top_logprobs"][token_text[alternative]],
+                        expected_scores[alternative].item(),
+                        places=6,
+                    )
 
 
 if __name__ == "__main__":

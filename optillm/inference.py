@@ -138,8 +138,8 @@ class ModelConfig:
 class LogProbsResult:
     """Container for logprobs calculation results"""
     tokens: List[str]
-    token_logprobs: List[float]
-    top_logprobs: List[Dict[str, float]]
+    token_logprobs: List[Optional[float]]
+    top_logprobs: List[Optional[Dict[str, float]]]
     bytes_per_token: List[List[int]]
 
 class LogProbsCalculator:
@@ -209,7 +209,15 @@ class LogProbsCalculator:
             all_bytes = []
             
             sequence_length = generated_ids.shape[-1]
-            
+            if sequence_length:
+                # The first token has no preceding logits. Keep the scores
+                # aligned with token positions so callers can slice off the prompt.
+                first_token = self.tokenizer.decode([generated_ids[0, 0]])
+                all_tokens.append(first_token)
+                all_token_logprobs.append(None)
+                all_top_logprobs.append(None)
+                all_bytes.append(self._get_bytes_for_token(first_token))
+
             for pos in range(sequence_length - 1):  # -1 because we look at next token
                 next_token_id = generated_ids[0, pos + 1]
                 current_logits = logits[0, pos]
@@ -232,12 +240,6 @@ class LogProbsCalculator:
                 all_token_logprobs.append(token_logprob)
                 all_top_logprobs.append(top_logprobs)
                 all_bytes.append(token_bytes)
-            
-            # Add None for the last token
-            all_tokens.append(self.tokenizer.decode([generated_ids[0, -1]]))
-            all_token_logprobs.append(None)
-            all_top_logprobs.append(None)
-            all_bytes.append(self._get_bytes_for_token(all_tokens[-1]))
             
             return LogProbsResult(
                 tokens=all_tokens,
