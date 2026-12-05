@@ -234,7 +234,7 @@ print(message.content)
 print(json.dumps(message.model_extra["logprobs"]["content"], indent=2))
 ```
 
-The built-in server returns the token entries in `choices[0].message.logprobs.content`. Each entry includes the token text. When available, `logprob` gives its log probability and `top_logprobs` maps alternative tokens to their log probabilities. Both score fields can be `null`.
+The built-in server returns the token entries in `choices[0].message.logprobs.content`. Each entry includes the token text. When available, `logprob` gives its log probability and `top_logprobs` maps alternative tokens to their log probabilities.
 
 ### External servers (llama.cpp, ollama)
 
