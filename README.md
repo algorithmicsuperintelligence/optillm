@@ -205,6 +205,37 @@ curl http://localhost:8000/v1/completions \
   -d '{"model": "meta-llama/Llama-3.2-1B-Instruct", "prompt": "Write a haiku about recursion.", "max_tokens": 64}'
 ```
 
+#### Inspect token log probabilities
+
+Start the built-in inference server with the `none` approach to return the model's response directly.
+
+```bash
+OPTILLM_API_KEY=local-optillm optillm --approach none
+```
+
+In a second terminal, run the example with the same local API key. The server downloads the public [SmolLM2-135M-Instruct checkpoint](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) on first use.
+
+```python
+import json
+
+from openai import OpenAI
+
+client = OpenAI(api_key="local-optillm", base_url="http://localhost:8000/v1")
+completion = client.chat.completions.create(
+    model="HuggingFaceTB/SmolLM2-135M-Instruct",
+    messages=[{"role": "user", "content": "Name three fruits, separated by commas."}],
+    max_completion_tokens=16,
+    logprobs=True,
+    top_logprobs=3,
+)
+
+message = completion.choices[0].message
+print(message.content)
+print(json.dumps(message.model_extra["logprobs"]["content"], indent=2))
+```
+
+The built-in server returns the token entries in `choices[0].message.logprobs.content`. Each entry includes the token text. When available, `logprob` gives its log probability and `top_logprobs` maps alternative tokens to their log probabilities.
+
 ### External servers (llama.cpp, ollama)
 
 ```bash
