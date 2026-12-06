@@ -298,6 +298,14 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | [Proxy](optillm/plugins/proxy) | `proxy` | Load balancing and failover across LLM providers with health monitoring and round-robin routing |
 | [Streaming Hints](optillm/plugins/streaming_hints) | `streaming_hints` | Watches reasoning as it is generated and injects relevant hints from a memory bank at moments of uncertainty |
 
+### Web Search plugin
+
+The `web_search` plugin uses Selenium with Chrome/Chromium and ChromeDriver. Install a working browser and its operating-system dependencies on the host running OptiLLM; `webdriver-manager` can obtain a driver, but it does not install Chrome or the browser's shared-library dependencies.
+
+A ChromeDriver exit status of `127` usually means that the driver or one of its libraries cannot be loaded. Check the driver path reported in the error and run that binary directly (or inspect its dynamic-library dependencies) before retrying. In a minimal container, extend the image with Chrome/Chromium and the required system libraries, or run the plugin on a host with a working desktop browser.
+
+By default the browser is visible so that CAPTCHAs can be completed manually. Headless mode cannot solve an interactive CAPTCHA automatically.
+
 ### MCP plugin
 
 The [Model Context Protocol](https://modelcontextprotocol.io/) plugin connects OptiLLM to MCP servers, making their tools, resources, and prompts available to the model. When the model calls a tool, the plugin executes it and returns the result to the model.
