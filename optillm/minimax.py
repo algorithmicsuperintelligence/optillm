@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-MINIMAX_MODELS = ("MiniMax-M3.1-Flash", "MiniMax-M3")
+MINIMAX_MODELS = ("MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3")
 OPENROUTER_MINIMAX_MODELS = ("minimax/minimax-m3.1-flash:free", "minimax/minimax-m3")
 
 

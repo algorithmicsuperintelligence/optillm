@@ -40,7 +40,7 @@ class TestMiniMaxProvider(unittest.TestCase):
     def respond(self, request):
         self.requests.append(request)
         if request.method == 'GET':
-            models = ['MiniMax-M2.7', 'MiniMax-M3', 'speech-2.8-hd', 'custom-model']
+            models = ['MiniMax-M2.7', 'MiniMax-M3', 'MiniMax-M4', 'speech-2.8-hd', 'custom-model']
             if request.url.host == 'openrouter.ai':
                 models = ['minimax/minimax-m2.7', 'minimax/minimax-m3',
                           'minimax/minimax-m3.1-flash:free', 'other/model']
@@ -98,7 +98,7 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
                 for key in ('thinking', 'reasoning_effort', 'service_tier', 'reasoning_split'):
                     self.assertNotIn(key, body)
                 models = self.web.get('/v1/models').get_json()['data']
-                self.assertEqual([m['id'] for m in models], list(server.MINIMAX_MODELS))
+                self.assertEqual([m['id'] for m in models], ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M3'])
 
     def test_cli_and_saved_model_precedence(self):
         for argv, env, expected in [
@@ -112,7 +112,7 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
                 self.assertEqual(self.post()['model'], expected)
 
     def test_explicit_models_and_temperature_are_preserved(self):
-        for model in ('MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'custom-model', 'none-MiniMax-M3.1-Flash'):
+        for model in ('MiniMax-M4', 'MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'custom-model', 'none-MiniMax-M3.1-Flash'):
             for temperature in (0, 1.5, 2):
                 with self.subTest(model=model, temperature=temperature):
                     body = self.post({'model': model, 'temperature': temperature})
