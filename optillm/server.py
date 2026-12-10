@@ -37,6 +37,10 @@ from optillm.cepo.cepo import cepo, CepoConfig, init_cepo_config
 from optillm.mars import multi_agent_reasoning_system
 from optillm.batching import RequestBatcher, BatchingError
 from optillm.conversation_logger import ConversationLogger
+from optillm.minimax import (
+    MINIMAX_MODELS, MiniMaxRequestError, current_minimax_models, default_model,
+    is_minimax_client, is_minimax_request, prepare_minimax_request,
+)
 import optillm.conversation_logger
 
 # Setup logging
@@ -53,6 +57,11 @@ logging_levels = {
 
 # Initialize Flask app
 app = Flask(__name__)
+
+@app.errorhandler(MiniMaxRequestError)
+def minimax_bad_request(error):
+    return jsonify({"error": str(error)}), error.status_code
+
 
 # Global request batcher (initialized in main() if batch mode enabled)
 request_batcher = None
@@ -92,6 +101,14 @@ def get_config():
             default_client = Cerebras(api_key=API_KEY, base_url=base_url, http_client=http_client)
         else:
             default_client = Cerebras(api_key=API_KEY, http_client=http_client)
+    elif os.environ.get("MINIMAX_API_KEY"):
+        API_KEY = os.environ.get("MINIMAX_API_KEY")
+        base_url = server_config['base_url']
+        if base_url == "":
+            region = os.environ.get("MINIMAX_API_REGION", "global").lower()
+            base_url = "https://api.minimax.cn/v1" if region == "cn" else "https://api.minimax.io/v1"
+        default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client)
+        logger.info(f"Created MiniMax client with base_url: {base_url}")
     elif os.environ.get("OPENAI_API_KEY"):
         API_KEY = os.environ.get("OPENAI_API_KEY")
         base_url = server_config['base_url']
@@ -183,7 +200,7 @@ server_config = {
     'mcts_exploration': 0.2,
     'mcts_depth': 1,
     'best_of_n': 3,
-    'model': 'gpt-4o-mini',
+    'model': default_model(),
     'rstar_max_depth': 3,
     'rstar_num_rollouts': 5,
     'rstar_c': 1.4,
@@ -254,8 +271,8 @@ def none_approach(
         model = model[5:]
 
     try:
-        # Normalize message content to ensure it's always string
-        normalized_messages = normalize_message_content(original_messages)
+        # Verified MiniMax routes accept structured image/video content parts.
+        normalized_messages = original_messages if is_minimax_request(client, model) else normalize_message_content(original_messages)
 
         # Prepare request data for logging
         provider_request = {
@@ -927,6 +944,9 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         client = default_client
 
     try:
+        if 'proxy' not in approaches and is_minimax_client(client):
+            prepare_minimax_request(model, request_config)
+
         # Route to batch processing if batch mode is enabled
         if request_batcher is not None:
             try:
@@ -984,7 +1004,7 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
 
             return CompletionOutcome(response, completion_tokens, model, 'dict', request_id)
 
-    except CompletionError:
+    except (CompletionError, MiniMaxRequestError):
         raise
     except Exception as e:
         # Log error to conversation logger if enabled
@@ -1215,6 +1235,14 @@ def proxy_models():
 
         if proxy_models_data is not None:
             models_data = proxy_models_data
+        elif is_minimax_client(default_client):
+            models_data = {
+                "object": "list",
+                "data": [
+                    {"id": model, "object": "model", "created": 0, "owned_by": "minimax"}
+                    for model in MINIMAX_MODELS
+                ],
+            }
         elif server_config['base_url']:
             client = OpenAI(api_key=API_KEY, base_url=server_config['base_url'])
             # For external API, fetch models using the OpenAI client
@@ -1239,6 +1267,8 @@ def proxy_models():
                 ]
             }
 
+        if proxy_models_data is None:
+            models_data['data'] = current_minimax_models(default_client, models_data['data'])
         logger.debug('Models retrieved successfully')
         return jsonify(models_data), 200
     except Exception as e:
@@ -1268,7 +1298,7 @@ def parse_args():
         ("--mcts-simulations", "OPTILLM_SIMULATIONS", int, 2, "Number of MCTS simulations"),
         ("--mcts-exploration", "OPTILLM_EXPLORATION", float, 0.2, "Exploration weight for MCTS"),
         ("--mcts-depth", "OPTILLM_DEPTH", int, 1, "Simulation depth for MCTS"),
-        ("--model", "OPTILLM_MODEL", str, "gpt-4o-mini", "OpenAI model to use"),
+        ("--model", "OPTILLM_MODEL", str, default_model(), "Model to use"),
         ("--rstar-max-depth", "OPTILLM_RSTAR_MAX_DEPTH", int, 3, "Maximum depth for rStar algorithm"),
         ("--rstar-num-rollouts", "OPTILLM_RSTAR_NUM_ROLLOUTS", int, 5, "Number of rollouts for rStar algorithm"),
         ("--rstar-c", "OPTILLM_RSTAR_C", float, 1.4, "Exploration constant for rStar algorithm"),
