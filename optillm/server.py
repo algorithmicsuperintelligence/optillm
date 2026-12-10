@@ -38,7 +38,7 @@ from optillm.mars import multi_agent_reasoning_system
 from optillm.batching import RequestBatcher, BatchingError
 from optillm.conversation_logger import ConversationLogger
 from optillm.minimax import (
-    MINIMAX_MODELS, current_minimax_models, default_model,
+    MINIMAX_MODELS, MiniMaxRequestError, current_minimax_models, default_model,
     is_minimax_client, is_minimax_request, prepare_minimax_request,
 )
 import optillm.conversation_logger
@@ -57,6 +57,11 @@ logging_levels = {
 
 # Initialize Flask app
 app = Flask(__name__)
+
+@app.errorhandler(MiniMaxRequestError)
+def minimax_bad_request(error):
+    return jsonify({"error": str(error)}), error.status_code
+
 
 # Global request batcher (initialized in main() if batch mode enabled)
 request_batcher = None
@@ -101,7 +106,7 @@ def get_config():
         base_url = server_config['base_url']
         if base_url == "":
             region = os.environ.get("MINIMAX_API_REGION", "global").lower()
-            base_url = "https://api.minimaxi.com/v1" if region == "cn" else "https://api.minimax.io/v1"
+            base_url = "https://api.minimax.cn/v1" if region == "cn" else "https://api.minimax.io/v1"
         default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client)
         logger.info(f"Created MiniMax client with base_url: {base_url}")
     elif os.environ.get("OPENAI_API_KEY"):
@@ -999,7 +1004,7 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
 
             return CompletionOutcome(response, completion_tokens, model, 'dict', request_id)
 
-    except CompletionError:
+    except (CompletionError, MiniMaxRequestError):
         raise
     except Exception as e:
         # Log error to conversation logger if enabled

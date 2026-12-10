@@ -49,7 +49,7 @@ class TestMiniMaxProvider(unittest.TestCase):
             models = ['MiniMax-M2.7', 'MiniMax-M3', 'MiniMax-M4', 'speech-2.8-hd', 'custom-model']
             if request.url.host == 'openrouter.ai':
                 models = ['minimax/minimax-m2.7', 'minimax/minimax-m3',
-                          'minimax/minimax-m3.1-flash:free', 'other/model']
+                          'minimax/minimax-m4', 'minimax/minimax-m3.1-flash:free', 'other/model']
             return httpx.Response(200, json={'object': 'list', 'data': [
                 {'id': model, 'object': 'model', 'created': 0, 'owned_by': 'fixture',
                  'context_length': 12345, 'pricing': {'prompt': 'fixture-price'}}
@@ -94,7 +94,7 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_default_regions_and_catalog(self):
-        for region, host in [('global', 'api.minimax.io'), ('cn', 'api.minimaxi.com')]:
+        for region, host in [('global', 'api.minimax.io'), ('cn', 'api.minimax.cn')]:
             with self.subTest(region=region), patch.dict(os.environ, {'MINIMAX_API_REGION': region}):
                 body = self.post()
                 self.assertEqual(body['model'], 'MiniMax-M3.1-Flash')
@@ -140,10 +140,10 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
         server.server_config['base_url'] = 'https://openrouter.ai/api/v1'
         models = self.web.get('/v1/models').get_json()['data']
         self.assertEqual([m['id'] for m in models], [
-            'minimax/minimax-m3.1-flash:free', 'minimax/minimax-m3', 'other/model'])
+            'minimax/minimax-m3.1-flash:free', 'minimax/minimax-m4', 'minimax/minimax-m3', 'other/model'])
         self.assertEqual(models[0]['context_length'], 12345)
         self.assertEqual(models[0]['pricing'], {'prompt': 'fixture-price'})
-        for model in ('minimax/minimax-m2.7', 'minimax/minimax-m3.1-flash:free'):
+        for model in ('minimax/minimax-m2.7', 'minimax/minimax-m3.1-flash:free', 'minimax/minimax-m4'):
             body = self.post({'model': model, 'extra_body': {'reasoning': {'effort': 'high'}}})
             self.assertEqual(body['model'], model)
             self.assertEqual(body['reasoning'], {'effort': 'high'})
@@ -166,19 +166,32 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
         self.assertEqual(body['service_tier'], 'priority')
         self.assertFalse(body['reasoning_split'])
 
-    def test_flash_rejects_unsupported_options_without_sending(self):
-        for options in ({'thinking': {'type': 'disabled'}}, {'reasoning_effort': 'none'},
-                        {'service_tier': 'standard'}, {'reasoning_split': False},
-                        {'extra_body': {'thinking': {'type': 'disabled'}}},
-                        {'extra_body': {'service_tier': 'priority'}},
-                        {'extra_body': {'reasoning_effort': 'none'}}):
-            with self.subTest(options=options):
-                self.requests.clear()
-                response = self.web.post('/v1/chat/completions', json={
-                    'messages': [{'role': 'user', 'content': 'Hello'}], **options})
-                self.assertEqual(response.status_code, 500)
-                self.assertIn('MiniMax-M3.1-Flash', response.get_json()['error'])
-                self.assertEqual(self.requests, [])
+    def test_direct_models_reject_unsupported_options_without_sending(self):
+        for model in ('MiniMax-M4', 'MiniMax-M3.1-Flash'):
+            options = [{'thinking': {'type': 'disabled'}}, {'reasoning_effort': 'none'},
+                       {'reasoning_split': False}, {'extra_body': {'thinking': {'type': 'disabled'}}},
+                       {'extra_body': {'reasoning_effort': 'none'}}]
+            if model == 'MiniMax-M3.1-Flash':
+                options.extend([{'service_tier': 'standard'}, {'extra_body': {'service_tier': 'priority'}}])
+            for overrides in options:
+                with self.subTest(model=model, overrides=overrides):
+                    self.requests.clear()
+                    response = self.web.post('/v1/chat/completions', json={
+                        'model': model, 'messages': [{'role': 'user', 'content': 'Hello'}], **overrides})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(model, response.get_json()['error'])
+                    self.assertEqual(self.requests, [])
+
+    def test_chinese_endpoints_forward_m4_thinking_options(self):
+        for host in ('api.minimax.cn', 'api.minimaxi.com'):
+            with self.subTest(host=host):
+                server.server_config['base_url'] = f'https://{host}/v1'
+                body = self.post({'model': 'MiniMax-M4', 'thinking': {'type': 'adaptive'},
+                                  'reasoning_split': True, 'reasoning_effort': 'low'})
+                self.assertEqual(self.requests[-1].url.host, host)
+                self.assertEqual(body['thinking'], {'type': 'adaptive'})
+                self.assertEqual(body['reasoning_effort'], 'low')
+                self.assertTrue(body['reasoning_split'])
 
     def test_multimodal_and_tool_history_survive_transport(self):
         messages = [
@@ -194,8 +207,10 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
         body = self.post({'messages': messages})
         self.assertEqual(body['messages'], messages)
         server.server_config['base_url'] = 'https://openrouter.ai/api/v1'
-        body = self.post({'model': 'minimax/minimax-m3.1-flash:free', 'messages': messages})
-        self.assertEqual(body['messages'], messages)
+        for model in ('minimax/minimax-m3.1-flash:free', 'minimax/minimax-m4'):
+            with self.subTest(model=model):
+                body = self.post({'model': model, 'messages': messages})
+                self.assertEqual(body['messages'], messages)
 
     def test_legacy_completion_and_streaming_routes(self):
         body = self.post({'prompt': 'Hello'}, path='/v1/completions')
