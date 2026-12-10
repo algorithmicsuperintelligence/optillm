@@ -29,9 +29,15 @@ class TestMiniMaxProvider(unittest.TestCase):
         self.transport = httpx.MockTransport(self.respond)
         self.http = httpx.Client(transport=self.transport)
         self.addCleanup(self.http.close)
-        self.http_patch = patch('httpx.HTTPTransport.handle_request', side_effect=self.respond)
-        self.http_patch.start()
-        self.addCleanup(self.http_patch.stop)
+        # Inject the transport into SDK instances instead of assuming which
+        # HTTP transport class the installed OpenAI SDK uses by default.
+        def fixture_client(**kwargs):
+            return OpenAI(**{**kwargs, 'http_client': self.http})
+
+        for target in ('optillm.server.OpenAI', 'optillm.plugins.proxy.client.OpenAI'):
+            sdk_patch = patch(target, side_effect=fixture_client)
+            sdk_patch.start()
+            self.addCleanup(sdk_patch.stop)
         self.models_patch = patch('optillm.plugins.proxy.client.list_provider_models', return_value=None)
         self.models_patch.start()
         self.addCleanup(self.models_patch.stop)
@@ -230,7 +236,7 @@ assert requests[-1]['model'] == 'MiniMax-M3.1-Flash', requests
         with patch('optillm.plugins.proxy.client.OpenAI', side_effect=lambda **kwargs: OpenAI(http_client=self.http, **kwargs)):
             models = list_provider_models(config)
         ids = [model['id'] for model in models]
-        self.assertEqual(ids[:2], list(server.MINIMAX_MODELS))
+        self.assertEqual(ids[:len(server.MINIMAX_MODELS)], list(server.MINIMAX_MODELS))
         self.assertNotIn('MiniMax-M2.7', ids)
         self.assertIn('speech-2.8-hd', ids)
         self.assertIn('custom-model', ids)
