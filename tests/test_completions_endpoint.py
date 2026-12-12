@@ -7,12 +7,16 @@ tests/test_approaches.py. Also asserts that /v1/chat/completions keeps its
 exact historical response shape.
 """
 
+import json
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import unittest
 from unittest.mock import patch
+
+import httpx
+from openai import OpenAI
 
 from optillm import server
 
@@ -199,6 +203,53 @@ class TestChatEndpointUnchanged(CompletionsEndpointTestBase):
         self.assertEqual(choice["finish_reason"], "stop")
         self.assertEqual(body["usage"]["completion_tokens"], 5)
         self.assertEqual(CAPTURED.get("model"), "gpt-4o-mini")
+
+
+class TestChatStreaming(CompletionsEndpointTestBase):
+
+    def test_passthrough_preserves_choice_logprobs(self):
+        logprobs = {"content": [
+            {"token": "ok", "logprob": -0.25, "bytes": [111, 107], "top_logprobs": []}
+        ], "refusal": None}
+        upstream = _FakeResp().model_dump()
+        upstream.update(id="chatcmpl-test", object="chat.completion", created=1, model="gpt-4o-mini")
+        upstream["choices"][0]["logprobs"] = logprobs
+        upstream["choices"].append({
+            "index": 1, "message": {"role": "assistant", "content": "bye"},
+            "finish_reason": "length", "logprobs": None,
+        })
+
+        def respond(request):
+            self.assertTrue(json.loads(request.content)["logprobs"])
+            return httpx.Response(200, json=upstream)
+
+        transport = httpx.MockTransport(respond)
+        with OpenAI(api_key="test", base_url="https://example.test/v1",
+                    http_client=httpx.Client(transport=transport)) as provider:
+            with patch.object(server, "get_config", return_value=(provider, "test")):
+                response = self.client.post("/v1/chat/completions", json={
+                    "model": "none-gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "n": 2, "stream": True, "logprobs": True,
+                    "stream_options": {"include_usage": True},
+                })
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200, body)
+        self.assertEqual(response.mimetype, "text/event-stream")
+        events = body.strip().split("\n\n")
+        self.assertEqual(events[-1], "data: [DONE]")
+        chunks = [json.loads(event.removeprefix("data: ")) for event in events[:-1]]
+        first, first_stop, second, second_stop, usage = chunks
+        self.assertEqual(first["choices"][0]["index"], 0)
+        self.assertEqual(first["choices"][0]["logprobs"], logprobs)
+        self.assertEqual(first_stop["choices"][0]["finish_reason"], "stop")
+        self.assertNotIn("logprobs", first_stop["choices"][0])
+        self.assertEqual(second["choices"][0]["index"], 1)
+        self.assertNotIn("logprobs", second["choices"][0])
+        self.assertEqual(second_stop["choices"][0]["finish_reason"], "length")
+        self.assertEqual(usage["choices"], [])
+        self.assertEqual({key: usage["usage"][key] for key in upstream["usage"]}, upstream["usage"])
 
 
 if __name__ == '__main__':

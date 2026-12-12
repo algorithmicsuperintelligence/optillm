@@ -620,7 +620,7 @@ def generate_streaming_completion(completion, model, include_usage=False):
     Convert a full (non-streamed) chat completion dict into SSE chunks.
 
     Unlike generate_streaming_response, this keeps tool_calls, reasoning
-    content, finish_reason and usage so agent clients (Crush, Cline, etc.)
+    content, finish_reason, choice logprobs and usage so agent clients (Crush, Cline, etc.)
     get the same information they would from a streamed provider response.
     """
     response_id = completion.get('id') or f"chatcmpl-{int(time.time()*1000)}"
@@ -646,7 +646,10 @@ def generate_streaming_completion(completion, model, include_usage=False):
         if message.get('tool_calls'):
             # Streamed tool call deltas must carry their position in the list
             delta['tool_calls'] = [{"index": i, **tool_call} for i, tool_call in enumerate(message['tool_calls'])]
-        yield chunk([{"index": choice.get('index', 0), "delta": delta, "finish_reason": None}])
+        streamed_choice = {"index": choice.get('index', 0), "delta": delta, "finish_reason": None}
+        if choice.get('logprobs') is not None:
+            streamed_choice['logprobs'] = choice['logprobs']
+        yield chunk([streamed_choice])
         yield chunk([{"index": choice.get('index', 0), "delta": {}, "finish_reason": choice.get('finish_reason') or "stop"}])
 
     if include_usage and completion.get('usage'):
