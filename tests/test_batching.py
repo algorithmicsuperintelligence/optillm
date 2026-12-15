@@ -245,6 +245,25 @@ class TestMLXBatching(unittest.TestCase):
 class TestPyTorchBatching(unittest.TestCase):
     """Test PyTorch batch processing functionality"""
     
+    def test_stop_sequences_match_each_completion_without_the_prompt(self):
+        import torch
+
+        pipeline = InferencePipeline.__new__(InferencePipeline)
+        pipeline.current_model = MagicMock(device=torch.device("cpu"))
+        pipeline.tokenizer = MagicMock()
+        pipeline.tokenizer.encode.side_effect = lambda text, **kwargs: list(text.encode())
+        criteria = pipeline._create_stopping_criteria(["ab", "!"], input_length=2)
+
+        for rows, expected in [
+            (["xab", "xaz"], [False, False]),  # "a" belongs to the prompt
+            (["xazz", "xaab"], [False, True]),
+            (["xaab", "xazz"], [True, False]),
+            (["xa!", "xaz"], [True, False]),
+        ]:
+            with self.subTest(rows=rows):
+                ids = torch.tensor([list(row.encode()) for row in rows])
+                self.assertEqual(criteria(ids, scores=None).tolist(), expected)
+
     def test_pytorch_batch_method_exists(self):
         """Test that PyTorch InferencePipeline has process_batch method"""
         # The method should exist even if we can't test it fully
