@@ -1542,29 +1542,25 @@ class InferencePipeline:
         """Create stopping criteria for generation"""
         from transformers import StoppingCriteria, StoppingCriteriaList
         
-        class StopSequenceCriteria(StoppingCriteria):
-            def __init__(self, tokenizer, stop_sequences, input_length):
-                self.tokenizer = tokenizer
-                self.stop_ids = [
-                    self.tokenizer.encode(seq, add_special_tokens=False)
-                    for seq in stop_sequences
-                ]
-                self.input_length = input_length
-
-            def __call__(self, input_ids, scores, **kwargs):
-                for stop_ids in self.stop_ids:
-                    if input_ids[0, -len(stop_ids):].tolist() == stop_ids:
-                        return True
-                return False
-
-        return StoppingCriteriaList([
-            StopSequenceCriteria(
-                self.tokenizer,
-                stop_sequences,
-                input_length=input_length
+        stop_ids = [
+            torch.tensor(
+                self.tokenizer.encode(seq, add_special_tokens=False),
+                device=self.current_model.device, dtype=torch.long
             )
-        ])
-    
+            for seq in stop_sequences
+        ]
+
+        class StopSequenceCriteria(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                stopped = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
+                generated_length = input_ids.shape[1] - input_length
+                for ids in stop_ids:
+                    if 0 < ids.numel() <= generated_length:
+                        stopped |= (input_ids[:, -ids.numel():] == ids).all(dim=1)
+                return stopped
+
+        return StoppingCriteriaList([StopSequenceCriteria()])
+
     def process_batch(
         self,
         system_prompts: List[str],
