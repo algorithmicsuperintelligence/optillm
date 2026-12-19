@@ -236,13 +236,28 @@ print(json.dumps(message.model_extra["logprobs"]["content"], indent=2))
 
 The built-in server returns the token entries in `choices[0].message.logprobs.content`. Each entry includes the token text. When available, `logprob` gives its log probability and `top_logprobs` maps alternative tokens to their log probabilities.
 
-### External servers (llama.cpp, ollama)
+### External servers (llama.cpp, ollama, Rapid-MLX)
 
 ```bash
 export OPENAI_API_KEY="sk-no-key"  # placeholder
 ./llama-server -c 4096 -m path_to_model
 python3 optillm.py --base-url http://localhost:8080/v1
 ```
+
+On Apple Silicon, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) serves MLX models over an OpenAI-compatible API. Install it with `pip install rapid-mlx` (Python 3.12+) and start the server in its own terminal:
+
+```bash
+rapid-mlx serve qwen3.5-4b-4bit --port 8000
+```
+
+Then point OptiLLM at it and prefix the model name with an approach slug, e.g. `re2-qwen3.5-4b-4bit`:
+
+```bash
+export OPENAI_API_KEY="sk-no-key"  # placeholder
+python3 optillm.py --base-url http://localhost:8000/v1
+```
+
+Rapid-MLX returns one completion per request (`n=1`); `bon` and `moa` fall back to generating their candidates one at a time.
 
 > [!WARNING]
 > The Anthropic API, llama.cpp-server, and ollama do not support sampling multiple responses from a model, which limits the available approaches to `cot_reflection`, `leap`, `plansearch`, `rstar`, `rto`, `self_consistency`, `re2`, and `z3`. For HuggingFace models, the built-in local inference server supports multiple responses.
