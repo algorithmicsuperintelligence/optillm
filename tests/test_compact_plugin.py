@@ -35,6 +35,10 @@ class TestEstimateTokens:
 
 
 class TestParseTaggedConversation:
+    def test_role_labels_in_message_body(self):
+        turns = [("user", "Assistant: hi"), ("assistant", "User: ok")]
+        assert parse_tagged_conversation(reconstruct_tagged(turns)) == turns
+
     def test_single_user_message(self):
         assert parse_tagged_conversation("User: hello") == [("user", "hello")]
 

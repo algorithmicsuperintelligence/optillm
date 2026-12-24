@@ -92,14 +92,11 @@ def estimate_tokens(text: str) -> int:
 
 def parse_tagged_conversation(text: str) -> List[Tuple[str, str]]:
     turns = []
-    for match in re.finditer(r'^(User:|Assistant:)\s*', text, re.MULTILINE):
+    matches = list(re.finditer(r'^(User:|Assistant:)', text, re.MULTILINE))
+    for i, match in enumerate(matches):
         role = "user" if match.group(1) == "User:" else "assistant"
-        start = match.end()
-        next_match = re.search(r'^(User:|Assistant:)', text[start:], re.MULTILINE)
-        if next_match:
-            content = text[start:start + next_match.start()].strip()
-        else:
-            content = text[start:].strip()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        content = text[match.end():end].strip()
         turns.append((role, content))
     return turns
 
