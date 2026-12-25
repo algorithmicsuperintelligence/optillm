@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 from .config import LongCepoConfig
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +139,7 @@ def get_prompt_response(
         total_tokens=response.usage.total_tokens,
         completion_tokens=response.usage.completion_tokens,
     )
-    return response.choices[0].message.content, upd_log
+    return response_text(response, 'longcepo'), upd_log
 
 
 def loop_until_match(

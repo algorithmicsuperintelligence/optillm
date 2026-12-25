@@ -15,11 +15,13 @@ from optillm.rto import round_trip_optimization
 from optillm.self_consistency import advanced_self_consistency_approach
 from optillm.pvg import inference_time_pv_game
 from optillm.z3_solver import Z3SymPySolverSystem
+from optillm.code_execution import is_disabled
 from optillm.rstar import RStar
 from optillm.cot_reflection import cot_reflection
 from optillm.plansearch import plansearch
 from optillm.leap import leap
 from optillm.reread import re2_approach
+from optillm.provider_client import response_text
 
 SLUG = "router"
 
@@ -126,6 +128,10 @@ def run(system_prompt, initial_query, client, model, **kwargs):
 
         print(f"Router predicted approach: {predicted_approach}")
         
+        if is_disabled(predicted_approach):
+            print(f"{predicted_approach} is disabled, using the model directly")
+            predicted_approach = "none"
+
         # Route to the appropriate approach or use the model directly
         if predicted_approach == "none":
             # Use the model directly without routing
@@ -136,7 +142,7 @@ def run(system_prompt, initial_query, client, model, **kwargs):
                     {"role": "user", "content": initial_query}
                 ]
             )
-            return response.choices[0].message.content, response.usage.completion_tokens
+            return response_text(response, 'router'), response.usage.completion_tokens
         elif predicted_approach == "mcts":
             return chat_with_mcts(system_prompt, initial_query, client, model, **kwargs)
         elif predicted_approach == "bon":
@@ -176,4 +182,4 @@ def run(system_prompt, initial_query, client, model, **kwargs):
                 {"role": "user", "content": initial_query}
             ]
         )
-        return response.choices[0].message.content, response.usage.completion_tokens
+        return response_text(response, 'router'), response.usage.completion_tokens

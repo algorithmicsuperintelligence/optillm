@@ -11,6 +11,8 @@ import multiprocessing
 import traceback
 import optillm
 from optillm import conversation_logger
+from optillm.code_execution import require_enabled
+from optillm.provider_client import response_text
 
 class TimeoutException(Exception):
     pass
@@ -275,7 +277,7 @@ Analysis:
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
         self.solver_completion_tokens = analysis_response.usage.completion_tokens
-        return analysis_response.choices[0].message.content
+        return response_text(analysis_response, 'z3')
 
     def generate_response(self, query: str, analysis: str, solver_result: Dict[str, Any]) -> str:
         if solver_result.get("status") != "success":
@@ -310,7 +312,7 @@ Response:
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
         self.solver_completion_tokens = response.usage.completion_tokens
-        return response.choices[0].message.content
+        return response_text(response, 'z3')
 
     def standard_llm_inference(self, query: str) -> str:
         provider_request = {
@@ -331,7 +333,7 @@ Response:
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
         self.solver_completion_tokens = response.usage.completion_tokens
-        return response.choices[0].message.content
+        return response_text(response, 'z3')
 
     def extract_and_validate_expressions(self, analysis: str) -> str:
         formulation = re.search(r"```python\n([\s\S]+?)```", analysis)
@@ -398,13 +400,14 @@ Response:
                 optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
             
             self.solver_completion_tokens = response.usage.completion_tokens
-            formulation = self.extract_and_validate_expressions(response.choices[0].message.content)
+            formulation = self.extract_and_validate_expressions(response_text(response, 'z3'))
 
         return {"status": "failed", "output": "Failed to solve after multiple attempts."}
 
     def execute_solver_code(self, code: str) -> str:
+        require_enabled('z3')
         logging.info("Executing Z3 and SymPy solver code")
-        logging.info(f"Code: {code}")
+        logging.debug(f"Code: {code}")
         
         # Parse the code into an AST
         try:

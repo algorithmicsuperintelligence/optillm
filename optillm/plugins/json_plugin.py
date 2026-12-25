@@ -5,6 +5,7 @@ import json
 import torch
 from pydantic import BaseModel, create_model
 from transformers import AutoTokenizer, AutoModelForCausalLM
+from optillm.provider_client import response_text
 
 # Plugin identifier
 SLUG = "json"
@@ -153,7 +154,7 @@ def run(system_prompt: str, initial_query: str, client, model: str, request_conf
                     {"role": "user", "content": initial_query}
                 ]
             )
-            return response.choices[0].message.content, response.usage.completion_tokens
+            return response_text(response, 'json'), response.usage.completion_tokens
 
         # Initialize JSON generator
         json_generator = JSONGenerator()
@@ -178,4 +179,4 @@ def run(system_prompt: str, initial_query: str, client, model: str, request_conf
                 {"role": "user", "content": initial_query}
             ]
         )
-        return response.choices[0].message.content, response.usage.completion_tokens
+        return response_text(response, 'json'), response.usage.completion_tokens

@@ -13,6 +13,7 @@ from .prompts import (
     IMPROVEMENT_PROMPT
 )
 from .workspace import AgentSolution, VerificationResult
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,7 @@ class MARSAgent:
             api_duration = time.time() - api_start
             logger.info(f"🤖 AGENT {self.agent_id}: API call completed in {api_duration:.2f}s")
 
-            solution_text = response.choices[0].message.content.strip()
+            solution_text = response_text(response, 'MARS agent').strip()
 
             # ENHANCED LOGGING: Log solution details
             solution_length = len(solution_text)
@@ -186,7 +187,7 @@ class MARSAgent:
             api_duration = time.time() - api_start
             logger.info(f"🔍 VERIFIER {self.agent_id}: Verification API call completed in {api_duration:.2f}s")
 
-            verification_text = response.choices[0].message.content.strip()
+            verification_text = response_text(response, 'MARS agent').strip()
 
             # Parse verification result
             assessment, confidence, issues, suggestions = self._parse_verification(verification_text)
@@ -263,7 +264,7 @@ class MARSAgent:
             api_duration = time.time() - api_start
             logger.info(f"🔧 IMPROVER {self.agent_id}: Improvement API call completed in {api_duration:.2f}s")
 
-            improved_solution = response.choices[0].message.content.strip()
+            improved_solution = response_text(response, 'MARS agent').strip()
             reasoning_tokens = getattr(response.usage, 'reasoning_tokens', 0)
 
             # Log improvement analysis

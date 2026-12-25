@@ -54,6 +54,16 @@ class TestParseTaggedConversation:
         assert parse_tagged_conversation("just some text") == []
 
 
+class TestParseRoleMarkersInContent:
+    def test_marker_at_the_start_of_a_message_stays_in_it(self):
+        text = "User: Assistant: is a word I like\nAssistant: User: so I see"
+        assert parse_tagged_conversation(text) == [
+            ("user", "Assistant: is a word I like"), ("assistant", "User: so I see")]
+
+    def test_empty_message_does_not_swallow_the_next_turn(self):
+        assert parse_tagged_conversation("User:\nAssistant: hi") == [("user", ""), ("assistant", "hi")]
+
+
 class TestReconstructTagged:
     def test_roundtrip(self):
         result = reconstruct_tagged([("user", "hello"), ("assistant", "world")])

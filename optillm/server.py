@@ -28,6 +28,7 @@ from optillm.rto import round_trip_optimization
 from optillm.self_consistency import advanced_self_consistency_approach
 from optillm.pvg import inference_time_pv_game
 from optillm.z3_solver import Z3SymPySolverSystem
+from optillm.code_execution import CODE_EXECUTION_SLUGS, CodeExecutionDisabledError, disabled_message, is_disabled, parse_slugs
 from optillm.rstar import RStar
 from optillm.cot_reflection import cot_reflection
 from optillm.plansearch import plansearch
@@ -37,6 +38,8 @@ from optillm.cepo.cepo import cepo, CepoConfig, init_cepo_config
 from optillm.mars import multi_agent_reasoning_system
 from optillm.batching import RequestBatcher, BatchingError
 from optillm.conversation_logger import ConversationLogger
+from optillm.provider_client import ProviderClient, set_max_concurrent_calls
+from optillm import anthropic_api
 import optillm.conversation_logger
 
 # Setup logging
@@ -64,6 +67,7 @@ def get_config():
     import httpx
 
     API_KEY = None
+    max_retries = server_config.get('max_retries', 2)
 
     # Create httpx client with SSL configuration
     ssl_verify = server_config.get('ssl_verify', True)
@@ -89,17 +93,17 @@ def get_config():
         API_KEY = os.environ.get("CEREBRAS_API_KEY")
         base_url = server_config['base_url']
         if base_url != "":
-            default_client = Cerebras(api_key=API_KEY, base_url=base_url, http_client=http_client)
+            default_client = Cerebras(api_key=API_KEY, base_url=base_url, http_client=http_client, max_retries=max_retries)
         else:
-            default_client = Cerebras(api_key=API_KEY, http_client=http_client)
+            default_client = Cerebras(api_key=API_KEY, http_client=http_client, max_retries=max_retries)
     elif os.environ.get("OPENAI_API_KEY"):
         API_KEY = os.environ.get("OPENAI_API_KEY")
         base_url = server_config['base_url']
         if base_url != "":
-            default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client)
+            default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client, max_retries=max_retries)
             logger.info(f"Created OpenAI client with base_url: {base_url}")
         else:
-            default_client = OpenAI(api_key=API_KEY, http_client=http_client)
+            default_client = OpenAI(api_key=API_KEY, http_client=http_client, max_retries=max_retries)
             logger.info("Created OpenAI client without base_url")
     elif os.environ.get("AZURE_OPENAI_API_KEY"):
         API_KEY = os.environ.get("AZURE_OPENAI_API_KEY")
@@ -110,7 +114,8 @@ def get_config():
                 api_key=API_KEY,
                 api_version=API_VERSION,
                 azure_endpoint=AZURE_ENDPOINT,
-                http_client=http_client
+                http_client=http_client,
+                max_retries=max_retries
             )
         else:
             from azure.identity import DefaultAzureCredential, get_bearer_token_provider
@@ -120,7 +125,8 @@ def get_config():
                 api_version=API_VERSION,
                 azure_endpoint=AZURE_ENDPOINT,
                 azure_ad_token_provider=token_provider,
-                http_client=http_client
+                http_client=http_client,
+                max_retries=max_retries
             )
     else:
         # Import the LiteLLM wrapper
@@ -198,6 +204,9 @@ server_config = {
     'ssl_cert_path': '',
     'readurls_allow_internal': False,
     'enable_unsafe_plugins': '',
+    'trust_remote_code_models': '',
+    'max_retries': 2,
+    'max_concurrent_calls': 0,
 }
 
 # List of known approaches
@@ -287,19 +296,27 @@ def none_approach(
         logger.error(f"Error in none approach: {str(e)}")
         raise
 
-# Plugins that execute arbitrary code are disabled by default and require an
-# explicit opt-in via --enable-unsafe-plugins (env: OPTILLM_ENABLE_UNSAFE_PLUGINS).
-UNSAFE_DEFAULT_DISABLED_PLUGINS = {"executecode"}
+# Approaches and plugins that execute arbitrary code are disabled by default and
+# require an explicit opt-in via --enable-unsafe-plugins (see code_execution.py).
+UNSAFE_DEFAULT_DISABLED_PLUGINS = CODE_EXECUTION_SLUGS
+
+# Request body fields that would change where a provider call is sent or which
+# credentials it carries. Only the operator may set these.
+OPERATOR_ONLY_REQUEST_FIELDS = frozenset({
+    'api_base', 'base_url', 'api_key', 'api_version', 'organization', 'deployment_id',
+    'custom_llm_provider', 'model_list', 'fallbacks', 'context_window_fallback_dict',
+    'azure_ad_token', 'azure_endpoint', 'default_headers', 'client', 'http_client',
+    'aws_access_key_id', 'aws_secret_access_key', 'aws_session_token',
+    'aws_bedrock_runtime_endpoint', 'aws_sts_endpoint', 'aws_web_identity_token',
+    'vertex_credentials', 'vertex_ai_credentials', 'litellm_credential_name',
+})
+
+# Fields the proxy plugin reads to choose the approach it wraps.
+PROXY_WRAP_FIELDS = ('proxy_wrap', 'wrapped_approach', 'wrap')
 
 def load_plugins():
    # Clear existing plugins first but modify the global dict in place
    plugin_approaches.clear()
-
-   # Slugs explicitly opted in via --enable-unsafe-plugins (env:
-   # OPTILLM_ENABLE_UNSAFE_PLUGINS). The env fallback covers the initial
-   # load in main(), which runs before parse_args() populates server_config.
-   enabled_arg = server_config.get('enable_unsafe_plugins', '') or os.environ.get('OPTILLM_ENABLE_UNSAFE_PLUGINS', '')
-   enabled_unsafe_plugins = {slug.strip() for slug in enabled_arg.split(',') if slug.strip()}
 
    # Get installed package plugins directory
    import optillm
@@ -340,11 +357,8 @@ def load_plugins():
                spec.loader.exec_module(module)
 
                if hasattr(module, 'SLUG') and hasattr(module, 'run'):
-                   if module.SLUG in UNSAFE_DEFAULT_DISABLED_PLUGINS and module.SLUG not in enabled_unsafe_plugins:
-                       logger.warning(
-                           f"Plugin '{module.SLUG}' is disabled by default because it executes arbitrary code. "
-                           f"Start optillm with --enable-unsafe-plugins={module.SLUG} "
-                           f"(env: OPTILLM_ENABLE_UNSAFE_PLUGINS) to allow it.")
+                   if is_disabled(module.SLUG):
+                       logger.warning(f"Plugin {disabled_message(module.SLUG)}")
                        continue
                    if module.SLUG in plugin_approaches:
                        logger.info(f"Overriding {source} plugin: {module.SLUG}")
@@ -413,6 +427,9 @@ def parse_combined_approach(model: str, known_approaches: list, plugin_approache
     return operation, approaches, actual_model
 
 def execute_single_approach(approach, system_prompt, initial_query, client, model, request_config: dict = None, request_id: str = None, messages: list = None):
+    if is_disabled(approach):
+        raise ValueError(disabled_message(approach))
+
     if approach in known_approaches:
         if approach == 'none':
             # Use the request_config that was already prepared and passed to this function
@@ -421,6 +438,7 @@ def execute_single_approach(approach, system_prompt, initial_query, client, mode
             # Remove items that are handled separately by the framework
             # Note: 'n' is NOT removed - the none_approach passes it to the client which handles multiple completions
             kwargs.pop('stream', None)  # stream is handled by proxy()
+            kwargs.pop('optillm_approach', None)
 
             # _execute_completion copies max_completion_tokens to max_tokens for approaches;
             # don't forward the copy, since o-series and gpt-5 models reject max_tokens.
@@ -437,7 +455,7 @@ def execute_single_approach(approach, system_prompt, initial_query, client, mode
                 if initial_query:
                     messages.append({"role": "user", "content": initial_query})
 
-            logger.debug(f"none_approach kwargs: {kwargs}")
+            logger.debug(f"none_approach parameters: {sorted(kwargs)}")
             response = none_approach(original_messages=messages, client=client, model=model, request_id=request_id, **kwargs)
             # For none approach, we return the response and a token count of 0
             # since the full token count is already in the response
@@ -586,7 +604,7 @@ def execute_n_times(n: int, approaches, operation: str, system_prompt: str, init
         return responses[0], total_tokens
     return responses, total_tokens
 
-def generate_streaming_response(final_response, model):
+def generate_streaming_response(final_response, model, usage=None):
     # Generate a unique response ID
     response_id = f"chatcmpl-{int(time.time()*1000)}"
     created = int(time.time())
@@ -610,6 +628,16 @@ def generate_streaming_response(final_response, model):
             "created": created,
             "model": model,
             "choices": [{"delta": {"role": "assistant", "content": final_response}, "index": 0, "finish_reason": "stop"}],
+        }) + "\n\n"
+
+    if usage:
+        yield "data: " + json.dumps({
+            "id": response_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [],
+            "usage": usage,
         }) + "\n\n"
 
     # Yield the final message to indicate the stream has ended
@@ -646,7 +674,12 @@ def generate_streaming_completion(completion, model, include_usage=False):
         if message.get('tool_calls'):
             # Streamed tool call deltas must carry their position in the list
             delta['tool_calls'] = [{"index": i, **tool_call} for i, tool_call in enumerate(message['tool_calls'])]
-        yield chunk([{"index": choice.get('index', 0), "delta": delta, "finish_reason": None}])
+        content_choice = {"index": choice.get('index', 0), "delta": delta, "finish_reason": None}
+        # The built-in server returns logprobs on the message
+        logprobs = choice.get('logprobs') or message.get('logprobs')
+        if logprobs:
+            content_choice['logprobs'] = logprobs
+        yield chunk([content_choice])
         yield chunk([{"index": choice.get('index', 0), "delta": {}, "finish_reason": choice.get('finish_reason') or "stop"}])
 
     if include_usage and completion.get('usage'):
@@ -772,17 +805,29 @@ def check_api_key():
         if request.path == "/health":
             return
 
-        auth_header = request.headers.get('Authorization')
-        if not auth_header or not auth_header.startswith('Bearer '):
-            return jsonify({"error": "Invalid Authorization header. Expected format: 'Authorization: Bearer YOUR_API_KEY'"}), 401
+        def unauthorized(message):
+            if request.path.startswith('/v1/messages'):
+                return jsonify(anthropic_api.error_body(message, 401)), 401
+            return jsonify({"error": message}), 401
 
-        client_key = auth_header.split('Bearer ', 1)[1].strip()
-        if not secrets.compare_digest(client_key, server_config['optillm_api_key']):
-            return jsonify({"error": "Invalid API key"}), 401
+        auth_header = request.headers.get('Authorization')
+        if auth_header and auth_header.startswith('Bearer '):
+            client_key = auth_header.split('Bearer ', 1)[1].strip()
+        elif request.path.startswith('/v1/messages') and request.headers.get('x-api-key'):
+            client_key = request.headers['x-api-key'].strip()
+        else:
+            return unauthorized("Invalid Authorization header. Expected format: 'Authorization: Bearer YOUR_API_KEY'")
+
+        if not secrets.compare_digest(client_key.encode(), server_config['optillm_api_key'].encode()):
+            return unauthorized("Invalid API key")
 
 class CompletionError(Exception):
     """Raised by the shared completion pipeline on processing failure.
-    Endpoints map it to an HTTP 500 JSON response."""
+    Endpoints map it to a JSON response with the given HTTP status."""
+
+    def __init__(self, message: str, status_code: int = 500):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class CompletionOutcome:
@@ -793,18 +838,40 @@ class CompletionOutcome:
               (e.g. proxy) / batch mode
     completion_tokens: usage count reported by the approach
     model: dispatch model name (approach-prefixed)
+    prompt_tokens: prompt tokens of all provider calls made for the request
     passthrough: None on the normal path, 'dict' when response is a
                  passthrough completion dict, 'batch' for batch mode
     request_id: conversation logging id (or None)
     """
-    __slots__ = ('response', 'completion_tokens', 'model', 'passthrough', 'request_id')
+    __slots__ = ('response', 'completion_tokens', 'model', 'passthrough', 'request_id', 'prompt_tokens')
 
-    def __init__(self, response, completion_tokens, model, passthrough, request_id):
+    def __init__(self, response, completion_tokens, model, passthrough, request_id, prompt_tokens=0):
         self.response = response
         self.completion_tokens = completion_tokens
         self.model = model
         self.passthrough = passthrough
         self.request_id = request_id
+        self.prompt_tokens = prompt_tokens
+
+
+def _count_prompt_tokens(client, system_prompt: str, initial_query: str) -> int:
+    """Prompt tokens used by all provider calls of a request.
+
+    Plugins that bring their own client (e.g. proxy) are not counted by
+    ProviderClient; estimate those from the prompt at 4 characters per token.
+    """
+    return client.prompt_tokens or max(1, len(f"{system_prompt}{initial_query}") // 4)
+
+
+def _build_usage(prompt_tokens: int, completion_tokens: int, texts) -> dict:
+    return {
+        'prompt_tokens': prompt_tokens,
+        'completion_tokens': completion_tokens,
+        'total_tokens': prompt_tokens + completion_tokens,
+        'completion_tokens_details': {
+            'reasoning_tokens': sum(count_reasoning_tokens(text) for text in texts if isinstance(text, str))
+        }
+    }
 
 
 def _normalize_response_texts(response):
@@ -832,10 +899,17 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     prompt/messages extraction) and response shaping stay in the endpoints so
     each can keep its own protocol shape.
 
-    Raises CompletionError on processing failure; endpoints map that to an
-    HTTP 500 JSON response.
+    Raises CompletionError on processing failure; endpoints map that to a JSON
+    error response.
     """
-    logger.debug(f'Request data: {data}')
+    # Log field names only: values can hold credentials and private prompts
+    logger.debug(f'Request fields: {sorted(data)}, messages: {len(messages)}')
+
+    rejected_fields = OPERATOR_ONLY_REQUEST_FIELDS.intersection(data)
+    if rejected_fields:
+        raise CompletionError(
+            f"Fields not allowed in a request: {', '.join(sorted(rejected_fields))}. "
+            "Provider endpoints and credentials are configured on the server.", 400)
 
     stream = data.get('stream', False)
     model = data.get('model', server_config['model'])
@@ -872,7 +946,6 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         request_config['max_tokens'] = max_tokens
 
     optillm_approach = data.get('optillm_approach', server_config['approach'])
-    logger.debug(data)
     # MCTS params are resolved per-request in execute_single_approach: any
     # client-sent mcts_* values are already in request_config (copied from the
     # request body above) and the server defaults are used as the fallback there.
@@ -894,7 +967,13 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     base_url = server_config['base_url']
     default_client, api_key = get_config()
 
-    operation, approaches, model = parse_combined_approach(model, known_approaches, plugin_approaches)
+    # Include the code-executing slugs so that a disabled one is reported clearly
+    # instead of being mistaken for part of the model name
+    operation, approaches, model = parse_combined_approach(
+        model, known_approaches, {**plugin_approaches, **dict.fromkeys(CODE_EXECUTION_SLUGS)})
+    for slug in [*approaches, *(request_config.get(field) for field in PROXY_WRAP_FIELDS)]:
+        if is_disabled(slug):
+            raise CompletionError(disabled_message(slug), 403)
 
     # Start conversation logging if enabled
     request_id = None
@@ -920,11 +999,12 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     if bearer_token != "" and bearer_token.startswith("sk-"):
         api_key = bearer_token
         if base_url != "":
-            client = OpenAI(api_key=api_key, base_url=base_url)
+            client = OpenAI(api_key=api_key, base_url=base_url, max_retries=server_config.get('max_retries', 2))
         else:
-            client = OpenAI(api_key=api_key)
+            client = OpenAI(api_key=api_key, max_retries=server_config.get('max_retries', 2))
     else:
         client = default_client
+    client = ProviderClient(client)
 
     try:
         # Route to batch processing if batch mode is enabled
@@ -958,8 +1038,6 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         if operation == 'SINGLE' and approaches[0] == 'none':
             # Pass through the request including the n parameter
             result, completion_tokens = execute_single_approach(approaches[0], system_prompt, initial_query, client, model, request_config, request_id, passthrough_messages)
-
-            logger.debug(f'Direct proxy response: {result}')
 
             # Log the final response and finalize conversation logging
             if conversation_logger and request_id:
@@ -996,9 +1074,10 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         logger.error(f"Error processing request{request_id_str}: {str(e)}")
         if logger.getEffectiveLevel() == logging.DEBUG:
             logger.exception("Debug request exception")
-        raise CompletionError(str(e))
+        raise CompletionError(str(e), 403 if isinstance(e, CodeExecutionDisabledError) else 500)
 
-    return CompletionOutcome(response, completion_tokens, model, None, request_id)
+    return CompletionOutcome(response, completion_tokens, model, None, request_id,
+                             _count_prompt_tokens(client, system_prompt, initial_query))
 
 
 @app.route('/v1/chat/completions', methods=['POST'])
@@ -1010,7 +1089,6 @@ def proxy():
 
     if auth_header and auth_header.startswith("Bearer "):
         bearer_token = auth_header.split("Bearer ")[1].strip()
-        logger.debug(f"Intercepted Bearer Token: {bearer_token}")
 
     messages = data.get('messages', [])
     stream = data.get('stream', False)
@@ -1018,7 +1096,7 @@ def proxy():
     try:
         outcome = _execute_completion(data, messages, bearer_token)
     except CompletionError as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), e.status_code
 
     # Batch mode returns the aggregated response as-is (no streaming wrapper,
     # matching the historical behavior of the batch path)
@@ -1036,7 +1114,9 @@ def proxy():
                 logger.info(f'Request {outcome.request_id}: Completed (streaming response)')
             return Response(generate_streaming_completion(outcome.response, outcome.model, include_usage), content_type='text/event-stream')
         response = _normalize_response_texts(outcome.response)
-        return Response(generate_streaming_response(response, outcome.model), content_type='text/event-stream')
+        usage = _build_usage(outcome.prompt_tokens, outcome.completion_tokens,
+                             response if isinstance(response, list) else [response]) if include_usage else None
+        return Response(generate_streaming_response(response, outcome.model, usage), content_type='text/event-stream')
 
     if isinstance(outcome.response, dict):
         # Full completion dict: return it directly
@@ -1046,23 +1126,11 @@ def proxy():
 
     response = _normalize_response_texts(outcome.response)
 
-    # Calculate reasoning tokens from the response
-    reasoning_tokens = 0
-    if isinstance(response, str):
-        reasoning_tokens = count_reasoning_tokens(response)
-    elif isinstance(response, list) and response:
-        # For multiple responses, sum up reasoning tokens from all
-        reasoning_tokens = sum(count_reasoning_tokens(resp) for resp in response if isinstance(resp, str))
-
     response_data = {
         'model': outcome.model,
         'choices': [],
-        'usage': {
-            'completion_tokens': outcome.completion_tokens,
-            'completion_tokens_details': {
-                'reasoning_tokens': reasoning_tokens
-            }
-        }
+        'usage': _build_usage(outcome.prompt_tokens, outcome.completion_tokens,
+                              response if isinstance(response, list) else [response])
     }
 
     if isinstance(response, list):
@@ -1090,7 +1158,7 @@ def proxy():
         conversation_logger.log_final_response(outcome.request_id, response_data)
         conversation_logger.finalize_conversation(outcome.request_id)
 
-    logger.debug(f'API response: {response_data}')
+    logger.debug('Returning API response')
     if outcome.request_id:
         logger.info(f'Request {outcome.request_id}: Completed')
     return jsonify(response_data), 200
@@ -1113,7 +1181,6 @@ def completions():
 
     if auth_header and auth_header.startswith("Bearer "):
         bearer_token = auth_header.split("Bearer ")[1].strip()
-        logger.debug(f"Intercepted Bearer Token: {bearer_token}")
 
     if data.get('stream', False):
         return jsonify({"error": "stream=true is not supported on /v1/completions yet; use /v1/chat/completions for streaming"}), 400
@@ -1136,11 +1203,11 @@ def completions():
             request_data['messages'] = [{"role": "user", "content": single_prompt}]
             outcomes.append(_execute_completion(request_data, request_data['messages'], bearer_token))
     except CompletionError as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), e.status_code
 
     choices = []
     completion_tokens_total = 0
-    reasoning_tokens_total = 0
+    prompt_tokens_total = 0
     passthrough_usage = None
     model = outcomes[-1].model
 
@@ -1163,7 +1230,7 @@ def completions():
         response = _normalize_response_texts(outcome.response)
         texts = response if isinstance(response, list) else [response]
         completion_tokens_total += outcome.completion_tokens
-        reasoning_tokens_total += sum(count_reasoning_tokens(text) for text in texts if isinstance(text, str))
+        prompt_tokens_total += outcome.prompt_tokens
         for text in texts:
             choices.append({
                 'index': len(choices),
@@ -1178,12 +1245,8 @@ def completions():
         'created': int(time.time()),
         'model': model,
         'choices': choices,
-        'usage': passthrough_usage if passthrough_usage is not None else {
-            'completion_tokens': completion_tokens_total,
-            'completion_tokens_details': {
-                'reasoning_tokens': reasoning_tokens_total
-            }
-        }
+        'usage': passthrough_usage if passthrough_usage is not None else _build_usage(
+            prompt_tokens_total, completion_tokens_total, [choice['text'] for choice in choices])
     }
 
     # Log the final response and finalize conversation logging for the normal
@@ -1193,11 +1256,52 @@ def completions():
             conversation_logger.log_final_response(outcome.request_id, response_data)
             conversation_logger.finalize_conversation(outcome.request_id)
 
-    logger.debug(f'API response: {response_data}')
+    logger.debug('Returning API response')
     for outcome in outcomes:
         if outcome.request_id:
             logger.info(f'Request {outcome.request_id}: Completed')
     return jsonify(response_data), 200
+
+@app.route('/v1/messages', methods=['POST'])
+def anthropic_messages():
+    """Anthropic Messages API, for clients such as Claude Code (issue #308)."""
+    logger.info('Received request to /v1/messages')
+    data = request.get_json(silent=True)
+    try:
+        chat_request = anthropic_api.to_chat_request(data)
+        if not isinstance(data.get('max_tokens'), int):
+            raise anthropic_api.InvalidRequestError('max_tokens is required')
+        # The client's Anthropic key is never forwarded: the provider and its
+        # credentials are configured on the server
+        outcome = _execute_completion(chat_request, chat_request['messages'], "")
+    except anthropic_api.InvalidRequestError as e:
+        return jsonify(anthropic_api.error_body(str(e), 400)), 400
+    except CompletionError as e:
+        return jsonify(anthropic_api.error_body(str(e), e.status_code)), e.status_code
+
+    response = outcome.response
+    if not isinstance(response, dict):
+        response = _normalize_response_texts(response)
+    message = anthropic_api.to_message(response, data['model'], {
+        'prompt_tokens': outcome.prompt_tokens, 'completion_tokens': outcome.completion_tokens})
+
+    # Passthrough responses are logged and finalized inside the pipeline
+    if conversation_logger and outcome.request_id and outcome.passthrough is None:
+        conversation_logger.log_final_response(outcome.request_id, message)
+        conversation_logger.finalize_conversation(outcome.request_id)
+
+    if data.get('stream'):
+        return Response(anthropic_api.stream_message(message), content_type='text/event-stream')
+    return jsonify(message), 200
+
+@app.route('/v1/messages/count_tokens', methods=['POST'])
+def anthropic_count_tokens():
+    """Estimate the input tokens of a Messages API request."""
+    try:
+        chat_request = anthropic_api.to_chat_request(request.get_json(silent=True))
+    except anthropic_api.InvalidRequestError as e:
+        return jsonify(anthropic_api.error_body(str(e), 400)), 400
+    return jsonify({'input_tokens': anthropic_api.estimate_tokens(chat_request)}), 200
 
 @app.route('/v1/models', methods=['GET'])
 def proxy_models():
@@ -1264,7 +1368,7 @@ def parse_args():
     # Define arguments and their corresponding environment variables
     args_env = [
         ("--optillm-api-key", "OPTILLM_API_KEY", str, "", "Optional API key for client authentication to optillm"),
-        ("--approach", "OPTILLM_APPROACH", str, "auto", "Inference approach to use", known_approaches + list(plugin_approaches.keys())),
+        ("--approach", "OPTILLM_APPROACH", str, "auto", "Inference approach to use", sorted({*known_approaches, *plugin_approaches, *CODE_EXECUTION_SLUGS})),
         ("--mcts-simulations", "OPTILLM_SIMULATIONS", int, 2, "Number of MCTS simulations"),
         ("--mcts-exploration", "OPTILLM_EXPLORATION", float, 0.2, "Exploration weight for MCTS"),
         ("--mcts-depth", "OPTILLM_DEPTH", int, 1, "Simulation depth for MCTS"),
@@ -1274,6 +1378,8 @@ def parse_args():
         ("--rstar-c", "OPTILLM_RSTAR_C", float, 1.4, "Exploration constant for rStar algorithm"),
         ("--n", "OPTILLM_N", int, 1, "Number of final responses to be returned"),
         ("--return-full-response", "OPTILLM_RETURN_FULL_RESPONSE", bool, False, "Return the full response including the CoT with <thinking> tags"),
+        ("--max-retries", "OPTILLM_MAX_RETRIES", int, 2, "Times to retry a provider call that is throttled or fails temporarily"),
+        ("--max-concurrent-calls", "OPTILLM_MAX_CONCURRENT_CALLS", int, 0, "Maximum provider calls in flight at once, to stay under a rate limit (0 for no limit)"),
         ("--host", "OPTILLM_HOST", str, "127.0.0.1", "Host address to bind the server to (use 0.0.0.0 to allow external connections)"),
         ("--port", "OPTILLM_PORT", int, 8000, "Specify the port to run the proxy"),
         ("--log", "OPTILLM_LOG", str.lower, "info", "Specify the logging level", list(logging_levels.keys())),
@@ -1282,7 +1388,8 @@ def parse_args():
         ("--log-conversations", "OPTILLM_LOG_CONVERSATIONS", bool, False, "Enable conversation logging with full metadata"),
         ("--conversation-log-dir", "OPTILLM_CONVERSATION_LOG_DIR", str, str(Path.home() / ".optillm" / "conversations"), "Directory to save conversation logs"),
         ("--readurls-allow-internal", "OPTILLM_READURLS_ALLOW_INTERNAL", bool, False, "Allow the readurls plugin to fetch non-public/internal URLs (disables SSRF protection)"),
-        ("--enable-unsafe-plugins", "OPTILLM_ENABLE_UNSAFE_PLUGINS", str, "", "Comma-separated slugs of code-executing plugins (e.g. executecode) to enable; such plugins are disabled by default"),
+        ("--enable-unsafe-plugins", "OPTILLM_ENABLE_UNSAFE_PLUGINS", str, "", "Comma-separated slugs of code-executing approaches and plugins to enable (executecode, coc, z3); these are disabled by default"),
+        ("--trust-remote-code-models", "OPTILLM_TRUST_REMOTE_CODE_MODELS", str, "", "Comma-separated local models, besides --model, that may run the custom code they ship"),
     ]
 
     for arg, env, type_, default, help_text, *extra in args_env:
@@ -1354,6 +1461,9 @@ def parse_args():
 
     args = parser.parse_args()
 
+    if args.approach in CODE_EXECUTION_SLUGS and args.approach not in parse_slugs(args.enable_unsafe_plugins):
+        parser.error(disabled_message(args.approach))
+
     # Convert argument names to match server_config keys
     args_dict = vars(args)
     for key in list(args_dict.keys()):
@@ -1380,6 +1490,8 @@ def main():
     # Reload plugins now that server_config reflects the CLI/env options, so
     # --enable-unsafe-plugins (and --plugins-dir) take effect for the loaded set.
     load_plugins()
+
+    set_max_concurrent_calls(server_config['max_concurrent_calls'])
 
     port = server_config['port']
 
@@ -1499,6 +1611,8 @@ def main():
                             "finish_reason": "stop"
                         }]
 
+                    completion_tokens = completion_tokens if isinstance(completion_tokens, int) else 0
+                    prompt_tokens = _count_prompt_tokens(client, system_prompt, initial_query)
                     response_dict = {
                         "id": f"chatcmpl-{int(time.time()*1000)}-{i}",
                         "object": "chat.completion",
@@ -1506,9 +1620,9 @@ def main():
                         "model": model,
                         "choices": choices,
                         "usage": {
-                            "prompt_tokens": 0,  # Will be calculated properly later
-                            "completion_tokens": completion_tokens if isinstance(completion_tokens, int) else 0,
-                            "total_tokens": completion_tokens if isinstance(completion_tokens, int) else 0
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": completion_tokens,
+                            "total_tokens": prompt_tokens + completion_tokens
                         }
                     }
 
@@ -1552,6 +1666,9 @@ def main():
     if server_config_clean['optillm_api_key']:
         server_config_clean['optillm_api_key'] = '[REDACTED]'
     logger.info(f"Server configuration: {server_config_clean}")
+    if server_config['host'] not in ('127.0.0.1', 'localhost', '::1') and not server_config['optillm_api_key']:
+        logger.warning(f"Listening on {server_config['host']} without authentication: anyone who can reach this "
+                       "port can use your provider account. Set --optillm-api-key to require a key.")
 
     # Launch GUI if requested
     if server_config.get('launch_gui'):

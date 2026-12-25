@@ -51,28 +51,8 @@ jobs:
         
         # Run tests that don't need server - fast feedback!
         python tests/test_ci_quick.py
-        python -m pytest tests/test_plugins.py -v --tb=short || python tests/test_plugins.py
-        python -m pytest tests/test_proxy_plugin.py -v --tb=short
-        python -m pytest tests/test_streaming_hints.py -v --tb=short
-        python -m pytest tests/test_plugin_gating.py -v --tb=short
-        python -m pytest tests/test_max_completion_tokens.py -v --tb=short
-        python -m pytest tests/test_bon_candidate_filtering.py -v --tb=short
-        python -m pytest tests/test_compact_plugin.py -v --tb=short
-        python -m pytest tests/test_completions_endpoint.py -v --tb=short
-        python -m pytest tests/test_entropy_decoding_sampling.py -v --tb=short
-        python -m pytest tests/test_mars_agent_routing.py -v --tb=short
-        python -m pytest tests/test_mars_aggregation_sampling.py -v --tb=short
-        python -m pytest tests/test_mars_imo25.py -v --tb=short
-        python -m pytest tests/test_mars_workspace_verification.py -v --tb=short
-        python -m pytest tests/test_mcts_selection.py -v --tb=short
-        python -m pytest tests/test_privacy_plugin_performance.py -v --tb=short
-        python -m pytest tests/test_readurls_ssrf.py -v --tb=short
-        python -m pytest tests/test_rstar_backpropagation.py -v --tb=short
-        python -m pytest tests/test_rstar_numeric_answers.py -v --tb=short
-        python -m pytest tests/test_z3_solver_guard.py -v --tb=short
-        python tests/test_approaches.py
-        python tests/test_reasoning_simple.py
-        python tests/test_batching.py
+        # Every test file is included unless tests/conftest.py lists it as needing a server
+        python -m pytest tests -m "not server" --tb=short --timeout=120
       env:
         OPTILLM_API_KEY: optillm
         HF_TOKEN: ${{ secrets.HF_TOKEN }}

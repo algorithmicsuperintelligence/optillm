@@ -1,7 +1,7 @@
 services:
   &name optillm:
     build:
-      context: https://github.com/codelion/optillm.git#main
+      context: https://github.com/algorithmicsuperintelligence/optillm.git#main
       # context: .
       dockerfile: Dockerfile
       tags:

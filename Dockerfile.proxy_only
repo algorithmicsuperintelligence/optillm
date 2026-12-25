@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir -r requirements_proxy_only.txt
 # Final stage
 FROM python:3.12-slim-bookworm
 
-LABEL org.opencontainers.image.source=https://github.com/codelion/optillm
+LABEL org.opencontainers.image.source=https://github.com/algorithmicsuperintelligence/optillm
 LABEL org.opencontainers.image.description="OptiLLM proxy-only image for API routing without model serving capabilities"
 LABEL org.opencontainers.image.licenses=Apache-2.0
 

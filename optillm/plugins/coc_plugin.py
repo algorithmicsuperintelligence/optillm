@@ -26,8 +26,10 @@ import importlib
 import json
 import nbformat
 from nbconvert.preprocessors import ExecutePreprocessor
+from optillm.code_execution import require_enabled
 import os
 import tempfile
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -122,8 +124,9 @@ def sanitize_code(code: str) -> str:
 
 def execute_code(code: str) -> Tuple[Any, str]:
     """Attempt to execute the code using Jupyter notebook kernel and return result or error."""
+    require_enabled(SLUG)
     logger.info("Attempting to execute code in notebook kernel")
-    logger.info(f"Code:\n{code}")
+    logger.debug(f"Code:\n{code}")
     
     try:
         # Sanitize the code first
@@ -245,7 +248,7 @@ def generate_fixed_code(original_code: str, error: str, client, model: str) -> T
         temperature=0.2
     )
     
-    fixed_code = response.choices[0].message.content
+    fixed_code = response_text(response, 'coc')
     code_blocks = extract_code_blocks(fixed_code)
     
     if code_blocks:
@@ -270,7 +273,7 @@ def simulate_execution(code: str, error: str, client, model: str) -> Tuple[Any, 
     )
     
     try:
-        result = response.choices[0].message.content.strip()
+        result = response_text(response, 'coc').strip()
         # Try to convert to appropriate type
         try:
             answer = ast.literal_eval(result)
@@ -285,7 +288,7 @@ def simulate_execution(code: str, error: str, client, model: str) -> Tuple[Any, 
 def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str, int]:
     """Main Chain of Code execution function."""
     logger.info("Starting Chain of Code execution")
-    logger.info(f"Query: {initial_query}")
+    logger.info(f"Query: {len(initial_query)} chars")
     
     # Initial code generation
     messages = [
@@ -301,10 +304,10 @@ def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str
     total_tokens = response.usage.completion_tokens
     
     # Extract initial code
-    code_blocks = extract_code_blocks(response.choices[0].message.content)
+    code_blocks = extract_code_blocks(response_text(response, 'coc'))
     if not code_blocks:
         logger.warning("No code blocks found in response")
-        return response.choices[0].message.content, total_tokens
+        return response_text(response, 'coc'), total_tokens
 
     current_code = code_blocks[0]
     fix_attempts = 0

@@ -144,7 +144,11 @@ class GoogleSearcher:
             self.driver = webdriver.Chrome(service=service, options=chrome_options)
             self.driver.set_page_load_timeout(self.timeout)
         except Exception as e:
-            raise Exception(f"Failed to setup Chrome driver: {str(e)}")
+            raise Exception(
+                f"Failed to setup Chrome driver: {str(e)}. The web_search plugin needs Chrome or Chromium and its "
+                "system libraries on the machine running optillm. The Docker images do not include them. "
+                "Status code 127 usually means a system library is missing."
+            )
     
     def detect_captcha(self) -> bool:
         """Detect if CAPTCHA is present on the page"""

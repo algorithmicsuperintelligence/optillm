@@ -7,6 +7,7 @@ from typing import Optional, Tuple, List
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+from optillm.provider_client import response_text
 
 SLUG = "memory"
 
@@ -45,6 +46,8 @@ class Memory:
         request fail at startup.
         """
         try:
+            # The path is set by the operator, never by a request
+            # frame: ignore[path_traversal]
             with open(self.persist_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except FileNotFoundError:
@@ -145,7 +148,7 @@ Example answers:
             messages=messages,
             max_tokens=1000
         )
-        key_info = response.choices[0].message.content.strip()
+        key_info = response_text(response, 'memory').strip()
     except Exception as e:
         print(f"Error parsing content: {str(e)}")
         return [],0
@@ -197,7 +200,7 @@ Read again the note(s), take a deep breath and answer the query.
         messages=messages,
     )
     # print(f"response : {response}")
-    final_response = response.choices[0].message.content.strip()
+    final_response = response_text(response, 'memory').strip()
     completion_tokens += response.usage.completion_tokens
     # print(f"final_response: {final_response}")
     return final_response, completion_tokens

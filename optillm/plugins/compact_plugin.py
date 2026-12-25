@@ -21,6 +21,7 @@ import os
 import re
 import logging
 from typing import Tuple, List, Optional
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -92,15 +93,12 @@ def estimate_tokens(text: str) -> int:
 
 def parse_tagged_conversation(text: str) -> List[Tuple[str, str]]:
     turns = []
-    for match in re.finditer(r'^(User:|Assistant:)\s*', text, re.MULTILINE):
-        role = "user" if match.group(1) == "User:" else "assistant"
-        start = match.end()
-        next_match = re.search(r'^(User:|Assistant:)', text[start:], re.MULTILINE)
-        if next_match:
-            content = text[start:start + next_match.start()].strip()
-        else:
-            content = text[start:].strip()
-        turns.append((role, content))
+    # Match against the full text only: in a slice, ^ also matches at the cut, so
+    # a message that itself starts with "User:" would be taken for a new turn
+    markers = list(re.finditer(r'^(User|Assistant):', text, re.MULTILINE))
+    ends = [marker.start() for marker in markers[1:]] + [len(text)]
+    for marker, end in zip(markers, ends):
+        turns.append((marker.group(1).lower(), text[marker.end():end].strip()))
     return turns
 
 
@@ -136,11 +134,11 @@ def compress_with_llm(
             max_tokens=2000,
             temperature=0.3,
         )
+        raw = response_text(response, 'compact').strip()
     except Exception as e:
         logger.error(f"Compact: LLM compression failed: {e}")
         return None, 0
 
-    raw = response.choices[0].message.content.strip()
     tokens_used = response.usage.completion_tokens if response.usage else 0
 
     match = re.search(r'<summary>(.*?)</summary>', raw, re.DOTALL)

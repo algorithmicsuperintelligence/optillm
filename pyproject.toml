@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "optillm"
-version = "0.4.1"
-description = "An optimizing inference proxy for LLMs."
+version = "0.4.2"
+description = "OpenAI API-compatible optimizing inference proxy that improves LLM accuracy on reasoning tasks with 20+ techniques, no training required."
+keywords = ["llm", "inference", "llm-inference", "optimization", "proxy", "openai-api", "llm-gateway", "reasoning", "test-time-compute", "inference-time-compute", "mixture-of-agents", "best-of-n", "monte-carlo-tree-search", "chain-of-thought", "agents", "mcp"]
 readme = "README.md"
 license = "Apache-2.0"
 authors = [
@@ -13,8 +14,11 @@ authors = [
 ]
 requires-python = ">=3.10"
 classifiers = [
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
     "numpy",
@@ -70,9 +74,11 @@ eval = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/codelion/optillm"
-Repository = "https://github.com/codelion/optillm"
-Issues = "https://github.com/codelion/optillm/issues"
+Homepage = "https://github.com/algorithmicsuperintelligence/optillm"
+Repository = "https://github.com/algorithmicsuperintelligence/optillm"
+Documentation = "https://github.com/algorithmicsuperintelligence/optillm#readme"
+Issues = "https://github.com/algorithmicsuperintelligence/optillm/issues"
+Changelog = "https://github.com/algorithmicsuperintelligence/optillm/releases"
 
 [project.scripts]
 optillm = "optillm:main"

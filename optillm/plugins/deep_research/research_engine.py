@@ -18,6 +18,7 @@ from optillm.plugins.web_search_plugin import run as web_search_run, BrowserSess
 from optillm.plugins.readurls_plugin import run as readurls_run
 from optillm.plugins.deep_research.session_state import get_session_manager, close_session
 import uuid
+from optillm.provider_client import response_text
 
 
 def clean_reasoning_tags(text: str) -> str:
@@ -426,7 +427,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=1000
             )
             
-            content = response.choices[0].message.content.strip()
+            content = response_text(response, 'deep_research').strip()
             # Clean reasoning tags from query decomposition response
             content = clean_reasoning_tags(content)
             self.total_tokens += response.usage.completion_tokens
@@ -577,7 +578,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=500
             )
             
-            content = response.choices[0].message.content.strip()
+            content = response_text(response, 'deep_research').strip()
             # Clean reasoning tags from completeness evaluation response
             content = clean_reasoning_tags(content)
             self.total_tokens += response.usage.completion_tokens
@@ -652,7 +653,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=2000
             )
             
-            draft = response.choices[0].message.content.strip()
+            draft = response_text(response, 'deep_research').strip()
             draft = clean_reasoning_tags(draft)
             self.total_tokens += response.usage.completion_tokens
             
@@ -714,7 +715,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=1000
             )
             
-            content = response.choices[0].message.content.strip()
+            content = response_text(response, 'deep_research').strip()
             content = clean_reasoning_tags(content)
             self.total_tokens += response.usage.completion_tokens
             
@@ -859,7 +860,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=3000
             )
             
-            denoised_draft = response.choices[0].message.content.strip()
+            denoised_draft = response_text(response, 'deep_research').strip()
             denoised_draft = clean_reasoning_tags(denoised_draft)
             self.total_tokens += response.usage.completion_tokens
             
@@ -913,7 +914,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=500
             )
             
-            content = response.choices[0].message.content.strip()
+            content = response_text(response, 'deep_research').strip()
             content = clean_reasoning_tags(content)
             self.total_tokens += response.usage.completion_tokens
             
@@ -1164,7 +1165,7 @@ For more detailed information on specific aspects of {original_query}, additiona
                 max_tokens=3000
             )
             
-            polished_report = response.choices[0].message.content.strip()
+            polished_report = response_text(response, 'deep_research').strip()
             polished_report = clean_reasoning_tags(polished_report)
             
             # Final cleanup: Remove any remaining placeholder tags

@@ -44,7 +44,7 @@ def run_longcepo(
         max_tokens=longcepo_config.max_output_tokens,
     )
     cb_log.update(upd_log)
-    logger.info(f"Normalized query: {normalized_query}")
+    logger.info(f"Normalized query: {len(normalized_query)} chars")
 
     # Planning stage
     prompt = f"The question is: {normalized_query}"

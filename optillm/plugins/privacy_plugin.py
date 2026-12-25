@@ -4,6 +4,7 @@ from presidio_anonymizer import AnonymizerEngine, DeanonymizeEngine, OperatorCon
 from presidio_anonymizer.operators import Operator, OperatorType
 
 from typing import Dict, Tuple, Optional
+from optillm.provider_client import response_text
 
 SLUG = "privacy"
 
@@ -153,7 +154,7 @@ def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str
     )
 
     # print(entity_mapping)
-    final_response = response.choices[0].message.content.strip()
+    final_response = response_text(response, 'privacy').strip()
     # print(f"response: {final_response}")
 
     final_response = replace_entities(entity_mapping, final_response)

@@ -8,6 +8,9 @@ from typing import List, Dict
 import logging
 from openai import OpenAI
 
+# The z3 approach executes generated code and is off unless enabled
+os.environ.setdefault('OPTILLM_ENABLE_UNSAFE_PLUGINS', 'z3')
+
 # Add parent directory to path to import optillm modules
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

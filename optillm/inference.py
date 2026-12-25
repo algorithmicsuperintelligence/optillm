@@ -1,3 +1,5 @@
+import functools
+import json
 import os
 import torch
 import logging
@@ -8,7 +10,7 @@ from collections import OrderedDict, defaultdict
 import torch.nn.functional as F
 import torch.nn as nn
 import math
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 from peft import PeftModel, PeftConfig
 import bitsandbytes as bnb
 from scipy.stats import entropy
@@ -25,6 +27,7 @@ from optillm.entropy_decoding import entropy_decode
 from optillm.thinkdeeper import thinkdeeper_decode
 from optillm.thinkdeeper_mlx import thinkdeeper_decode_mlx
 from optillm.autothink import autothink_decode
+from optillm.code_execution import CodeExecutionDisabledError, trusts_model_code, untrusted_model_message
 from optillm.deepconf import deepconf_decode
 
 # Configure logging
@@ -254,6 +257,17 @@ def is_apple_silicon() -> bool:
     """Check if running on Apple Silicon"""
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
+def _mlx_model_ships_code(model_id: str) -> bool:
+    """mlx-lm imports the Python file named by model_file in config.json, without asking."""
+    path = os.path.join(model_id, "config.json")
+    if not os.path.isdir(model_id):
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(model_id, "config.json", token=os.getenv("HF_TOKEN"))
+    # Only config.json is read, as the model loader does, and only a flag is returned
+    # frame: ignore[path_traversal]
+    with open(path, encoding="utf-8") as f:
+        return bool(json.load(f).get("model_file"))
+
 def should_use_mlx(model_id: str) -> bool:
     """Determine if a model should use MLX instead of PyTorch"""
     if not MLX_AVAILABLE or not is_apple_silicon():
@@ -350,7 +364,10 @@ class MLXInferencePipeline:
             logger.info(f"Loading MLX model: {model_id}")
             
             try:
-                model, tokenizer = mlx_load(model_id)
+                trusted = trusts_model_code(model_id)
+                if not trusted and _mlx_model_ships_code(model_id):
+                    raise CodeExecutionDisabledError(untrusted_model_message(model_id))
+                model, tokenizer = mlx_load(model_id, tokenizer_config={"trust_remote_code": trusted})
                 load_time = time.time() - start_time
                 logger.info(f"MLX model loaded in {load_time:.2f}s")
                 return model, tokenizer
@@ -1047,16 +1064,20 @@ class ModelManager:
     def load_base_model(self, model_id: str, quantize: bool = True) -> Tuple[AutoModelForCausalLM, AutoTokenizer]:
         def _load_model():
             logger.info(f"Loading base model: {model_id}")
-            
+            # False rather than None: None asks on the server's terminal
+            trusted = trusts_model_code(model_id)
+            # Loaded first so that a model needing custom code fails clearly, before any download
+            AutoConfig.from_pretrained(model_id, trust_remote_code=trusted, token=os.getenv("HF_TOKEN"))
+
             device = self.device_manager.get_optimal_device()
             logger.info(f"Using device: {device}")
             
             # Load tokenizer
-            tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True, token=os.getenv("HF_TOKEN"))
+            tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=trusted, token=os.getenv("HF_TOKEN"))
             
             # Base kwargs for model loading
             model_kwargs = {
-                "trust_remote_code": True,
+                "trust_remote_code": trusted,
                 "device_map": "auto" if 'cuda' in device else device
             }
             
@@ -1122,6 +1143,8 @@ class ModelManager:
                         token=os.getenv("HF_TOKEN"),
                         **model_kwargs
                     )
+                else:
+                    raise
             
             logger.info(f"Model loaded successfully with dtype: {model_kwargs['torch_dtype']}")
             
@@ -1131,7 +1154,12 @@ class ModelManager:
             
             return model, tokenizer
             
-        return self.cache_manager.get_or_load_model(model_id, _load_model)
+        try:
+            return self.cache_manager.get_or_load_model(model_id, _load_model)
+        except ValueError as e:
+            if 'trust_remote_code' in str(e) and not trusts_model_code(model_id):
+                raise CodeExecutionDisabledError(untrusted_model_message(model_id)) from e
+            raise
 
 class LoRAManager:
     """LoRA manager with enhanced error handling and caching"""
@@ -1159,7 +1187,6 @@ class LoRAManager:
         try:
             config = PeftConfig.from_pretrained(
                 adapter_id,
-                trust_remote_code=True,
                 token=os.getenv("HF_TOKEN")
             )
             return True
@@ -1184,7 +1211,6 @@ class LoRAManager:
                 
                 config = PeftConfig.from_pretrained(
                     adapter_id,
-                    trust_remote_code=True,
                     token=os.getenv("HF_TOKEN")
                 )
                 
@@ -1552,10 +1578,15 @@ class InferencePipeline:
                 self.input_length = input_length
 
             def __call__(self, input_ids, scores, **kwargs):
+                # One flag per sequence, so each completion stops on its own match.
+                # The prompt is excluded: it may end with a stop sequence.
+                generated = input_ids[:, self.input_length:]
+                done = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
                 for stop_ids in self.stop_ids:
-                    if input_ids[0, -len(stop_ids):].tolist() == stop_ids:
-                        return True
-                return False
+                    if stop_ids and generated.shape[1] >= len(stop_ids):
+                        target = torch.tensor(stop_ids, device=input_ids.device)
+                        done |= (generated[:, -len(stop_ids):] == target).all(dim=1)
+                return done
 
         return StoppingCriteriaList([
             StopSequenceCriteria(
@@ -1793,6 +1824,25 @@ class ChatCompletion:
             }
         }
 
+_generation_locks: Dict[str, threading.RLock] = {}
+_generation_locks_guard = threading.Lock()
+
+def _one_generation_per_model(create):
+    """Run one generation at a time for each loaded model.
+
+    Requests share the loaded model, and with it the active LoRA adapter and any
+    cache the model keeps on its modules, so overlapping generations fail or mix.
+    """
+    @functools.wraps(create)
+    def wrapper(self, messages, model, *args, **kwargs):
+        # LoRA variants (base+adapter) share the base model
+        base_model = model.split('+')[0]
+        with _generation_locks_guard:
+            lock = _generation_locks.setdefault(base_model, threading.RLock())
+        with lock:
+            return create(self, messages, model, *args, **kwargs)
+    return wrapper
+
 class InferenceClient:
     """OpenAI SDK Compatible client for local inference with dynamic model support"""
     
@@ -1833,6 +1883,7 @@ class InferenceClient:
             def __init__(self, client: 'InferenceClient'):
                 self.client = client
 
+            @_one_generation_per_model
             def create(
                 self,
                 messages: List[Dict[str, str]],

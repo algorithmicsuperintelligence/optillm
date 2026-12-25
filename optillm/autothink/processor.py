@@ -280,6 +280,8 @@ class AutoThinkProcessor:
                     tokens = torch.tensor([[next_token]]).to(tokens.device)
                     continue
                 else:
+                    # Samples the model's next token; it is not a secret
+                    # frame: ignore[predictable_value]
                     next_token = torch.multinomial(
                         torch.softmax(logits, dim=-1), 1
                     ).item()

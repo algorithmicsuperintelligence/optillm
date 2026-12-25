@@ -3,6 +3,7 @@ import re
 from typing import List, Tuple
 import optillm
 from optillm import conversation_logger
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def generate_solutions(client, system_prompt: str, query: str, model: str, num_s
         optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
     
     pvg_completion_tokens += response.usage.completion_tokens
-    solutions = [choice.message.content for choice in response.choices]
+    solutions = [choice.message.content for choice in response.choices or [] if choice.message.content]
     logger.debug(f"Generated {role} solutions: {solutions}")
     return solutions
 
@@ -97,7 +98,7 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
             optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
         
         pvg_completion_tokens += response.usage.completion_tokens
-        rating = response.choices[0].message.content
+        rating = response_text(response, 'pvg')
         logger.debug(f"Raw rating for solution {i+1}: {rating}")
 
         score_match = re.search(r"Score:\s*(\d+(\.\d+)?)", rating)
@@ -123,7 +124,7 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
     return scores
 
 def extract_answer(final_state: str) -> Tuple[str, float]:
-    logger.debug(f"Extracting answer from state: {final_state}")
+    logger.debug(f"Extracting answer from state ({len(final_state)} chars)")
     patterns = [
         r"The answer is (\d+)",
         r"The final answer is (\d+)",
@@ -214,8 +215,8 @@ def inference_time_pv_game(system_prompt: str, initial_query: str, client, model
                 optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
             
             pvg_completion_tokens += response.usage.completion_tokens
-            initial_query = response.choices[0].message.content
-            logger.debug(f"Refined query: {initial_query}")
+            initial_query = response_text(response, 'pvg')
+            logger.debug(f"Refined query ({len(initial_query)} chars)")
 
     logger.info(f"Inference-time PV game completed. Best solution score: {best_score}")
 
