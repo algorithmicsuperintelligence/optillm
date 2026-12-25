@@ -27,13 +27,25 @@ class UncertaintyRoutedCoT:
     def __init__(self, client, model: str, max_tokens: int = 16382, request_config: Dict[str, Any] = None):
         self.client = client
         self.model = model
-        # Read max_completion_tokens (preferred) or max_tokens (deprecated) from request_config
+        # Read max_completion_tokens (preferred) or max_tokens (deprecated) from request_config.
+        # Remember which parameter the limit came from so it is forwarded to the
+        # API under the same keyword: o-series and gpt-5 models reject max_tokens.
+        self._token_limit_param = "max_tokens"
         if request_config:
-            self.max_tokens = request_config.get('max_completion_tokens') or request_config.get('max_tokens', max_tokens)
+            completion_limit = request_config.get('max_completion_tokens')
+            if completion_limit:
+                self.max_tokens = completion_limit
+                self._token_limit_param = "max_completion_tokens"
+            else:
+                self.max_tokens = request_config.get('max_tokens', max_tokens)
         else:
             self.max_tokens = max_tokens
         self.completion_tokens = 0
-    
+
+    def _token_limit_kwargs(self) -> Dict[str, int]:
+        """Return the token limit under the keyword it originated from."""
+        return {self._token_limit_param: self.max_tokens}
+
     def generate_with_uncertainty_routing(
         self,
         prompt: str,
@@ -127,7 +139,7 @@ class UncertaintyRoutedCoT:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=self.max_tokens,
+                **self._token_limit_kwargs(),
                 temperature=temperature,
                 top_p=top_p
             )
@@ -153,7 +165,7 @@ class UncertaintyRoutedCoT:
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=self.max_tokens,
+            **self._token_limit_kwargs(),
             temperature=0.0  # Greedy decoding
         )
 
