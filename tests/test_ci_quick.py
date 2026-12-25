@@ -76,6 +76,7 @@ try:
     print("✅ Approach parsing tests passed")
 except Exception as e:
     print(f"❌ Approach parsing test failed: {e}")
+    sys.exit(1)
 
 print(f"\n✅ All CI quick tests completed!")
 print(f"Total test time: {time.time() - start_time:.2f}s")

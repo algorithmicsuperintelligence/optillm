@@ -6,6 +6,8 @@ This directory contains tests for the OptiLLM project.
 
 - `test.py` - Main comprehensive test suite for all OptiLLM approaches
 - `test_cases.json` - Test cases for the main test suite
+- `conftest.py` - Marks the tests that need a server; everything else runs offline
+- `test_regression_matrix.py` - Every approach and plugin through the API with a stub provider
 - `test_plugins.py` - Unit tests for plugin functionality
 - `test_api_compatibility.py` - Tests for OpenAI API compatibility
 - `test_n_parameter.py` - Tests for n parameter functionality (multiple completions)
@@ -37,24 +39,24 @@ This directory contains tests for the OptiLLM project.
 ### Run Specific Tests
 
 ```bash
-# Unit tests only (no server required)
-pytest tests/test_plugins.py
+# Everything that needs no server, model or network (about a minute)
+pytest tests -m "not server"
+
+# Every approach and plugin through the API, with a stub provider
+pytest tests/test_regression_matrix.py
+
+# One approach only
+pytest tests/test_regression_matrix.py -k moa
 
 # API tests (requires running server)
 pytest tests/test_api_compatibility.py
-
-# N parameter test
-python tests/test_n_parameter.py
 ```
 
-### Run with pytest
+### Run with coverage
 
 ```bash
-# Run all tests in the tests directory
-pytest tests/ -v
-
-# Run with coverage
-pytest tests/ --cov=optillm --cov-report=html
+pip install pytest-cov
+pytest tests -m "not server" --cov=optillm --cov-report=html
 ```
 
 ## Main Test Suite
@@ -93,15 +95,9 @@ To keep CI fast and reliable:
 
 ## Writing New Tests
 
-1. Add unit tests to appropriate files in `tests/`
-2. Follow pytest conventions (test functions start with `test_`)
-3. Use fixtures for common setup
-4. Add integration tests that require the server to `test_api_compatibility.py`
+1. Add a `tests/test_*.py` file. CI runs it automatically, with no workflow change.
+2. Use a stub provider client, so the test needs no API key.
+3. If it needs a running server, a model or the network, list the file in `SERVER_TEST_FILES` in `tests/conftest.py` and add it to the integration job in `.github/workflows/test.yml`.
+4. For a bug fix, check that the new test fails without the fix.
 
-## Test Coverage
-
-To generate a coverage report:
-```bash
-pytest tests/ --cov=optillm --cov-report=html
-open htmlcov/index.html
-```
+New approaches and plugins are picked up by `test_regression_matrix.py`. It checks that each one answers on every endpoint, streams, handles empty, truncated and failed provider responses, keeps requests separate, and is documented in the README.

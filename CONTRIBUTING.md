@@ -23,9 +23,7 @@ These need no API key or running server:
 
 ```bash
 export OPTILLM_API_KEY=optillm
-python tests/test_ci_quick.py
-python tests/test_approaches.py
-python -m pytest tests/test_plugins.py -v
+python -m pytest tests -m "not server"
 ```
 
 See [tests/README.md](tests/README.md) for the integration tests, which need a running server.
@@ -52,7 +50,8 @@ def run(system_prompt: str, initial_query: str, client, model: str, request_conf
 
 Users can then call it with `model="my_plugin-gpt-4o-mini"`. Please also:
 
-- Add tests, and list any new test file in `.github/workflows/test.yml` so CI runs it.
+- Add tests. CI runs every `tests/test_*.py` file automatically. If yours needs a server, a model or the network, list it in `tests/conftest.py` and add it to the integration job in `.github/workflows/test.yml`.
+- `tests/test_regression_matrix.py` runs every approach and plugin through the API with a stub provider, and picks up new ones on its own. If your plugin cannot run offline, add it to `NOT_OFFLINE` there with the reason.
 - Add a row to the Plugins or Techniques table in the README.
 - Link the paper if the technique is based on one, and add it to the README's References so users can cite it.
 - Include the model, benchmark, and settings with any performance claim so others can reproduce it.

@@ -130,14 +130,10 @@ def test_basic_approach_calls():
     ]
     
     for name, approach_func in simple_approaches:
-        try:
-            result = approach_func(system_prompt, query, client, model)
-            assert result is not None, f"{name} returned None"
-            assert isinstance(result, tuple), f"{name} should return a tuple"
-            assert len(result) == 2, f"{name} should return (response, tokens)"
-            print(f"✅ {name} basic test passed")
-        except Exception as e:
-            print(f"❌ {name} basic test failed: {e}")
+        result = approach_func(system_prompt, query, client, model)
+        assert isinstance(result, tuple), f"{name} should return a tuple"
+        assert len(result) == 2, f"{name} should return (response, tokens)"
+        print(f"✅ {name} basic test passed")
 
 
 def test_approach_parameters():
