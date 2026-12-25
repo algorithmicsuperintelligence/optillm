@@ -28,6 +28,7 @@ from optillm.rto import round_trip_optimization
 from optillm.self_consistency import advanced_self_consistency_approach
 from optillm.pvg import inference_time_pv_game
 from optillm.z3_solver import Z3SymPySolverSystem
+from optillm.code_execution import CODE_EXECUTION_SLUGS, disabled_message, is_disabled, parse_slugs
 from optillm.rstar import RStar
 from optillm.cot_reflection import cot_reflection
 from optillm.plansearch import plansearch
@@ -287,19 +288,27 @@ def none_approach(
         logger.error(f"Error in none approach: {str(e)}")
         raise
 
-# Plugins that execute arbitrary code are disabled by default and require an
-# explicit opt-in via --enable-unsafe-plugins (env: OPTILLM_ENABLE_UNSAFE_PLUGINS).
-UNSAFE_DEFAULT_DISABLED_PLUGINS = {"executecode"}
+# Approaches and plugins that execute arbitrary code are disabled by default and
+# require an explicit opt-in via --enable-unsafe-plugins (see code_execution.py).
+UNSAFE_DEFAULT_DISABLED_PLUGINS = CODE_EXECUTION_SLUGS
+
+# Request body fields that would change where a provider call is sent or which
+# credentials it carries. Only the operator may set these.
+OPERATOR_ONLY_REQUEST_FIELDS = frozenset({
+    'api_base', 'base_url', 'api_key', 'api_version', 'organization', 'deployment_id',
+    'custom_llm_provider', 'model_list', 'fallbacks', 'context_window_fallback_dict',
+    'azure_ad_token', 'azure_endpoint', 'default_headers', 'client', 'http_client',
+    'aws_access_key_id', 'aws_secret_access_key', 'aws_session_token',
+    'aws_bedrock_runtime_endpoint', 'aws_sts_endpoint', 'aws_web_identity_token',
+    'vertex_credentials', 'vertex_ai_credentials', 'litellm_credential_name',
+})
+
+# Fields the proxy plugin reads to choose the approach it wraps.
+PROXY_WRAP_FIELDS = ('proxy_wrap', 'wrapped_approach', 'wrap')
 
 def load_plugins():
    # Clear existing plugins first but modify the global dict in place
    plugin_approaches.clear()
-
-   # Slugs explicitly opted in via --enable-unsafe-plugins (env:
-   # OPTILLM_ENABLE_UNSAFE_PLUGINS). The env fallback covers the initial
-   # load in main(), which runs before parse_args() populates server_config.
-   enabled_arg = server_config.get('enable_unsafe_plugins', '') or os.environ.get('OPTILLM_ENABLE_UNSAFE_PLUGINS', '')
-   enabled_unsafe_plugins = {slug.strip() for slug in enabled_arg.split(',') if slug.strip()}
 
    # Get installed package plugins directory
    import optillm
@@ -340,11 +349,8 @@ def load_plugins():
                spec.loader.exec_module(module)
 
                if hasattr(module, 'SLUG') and hasattr(module, 'run'):
-                   if module.SLUG in UNSAFE_DEFAULT_DISABLED_PLUGINS and module.SLUG not in enabled_unsafe_plugins:
-                       logger.warning(
-                           f"Plugin '{module.SLUG}' is disabled by default because it executes arbitrary code. "
-                           f"Start optillm with --enable-unsafe-plugins={module.SLUG} "
-                           f"(env: OPTILLM_ENABLE_UNSAFE_PLUGINS) to allow it.")
+                   if is_disabled(module.SLUG):
+                       logger.warning(f"Plugin {disabled_message(module.SLUG)}")
                        continue
                    if module.SLUG in plugin_approaches:
                        logger.info(f"Overriding {source} plugin: {module.SLUG}")
@@ -413,6 +419,9 @@ def parse_combined_approach(model: str, known_approaches: list, plugin_approache
     return operation, approaches, actual_model
 
 def execute_single_approach(approach, system_prompt, initial_query, client, model, request_config: dict = None, request_id: str = None, messages: list = None):
+    if is_disabled(approach):
+        raise ValueError(disabled_message(approach))
+
     if approach in known_approaches:
         if approach == 'none':
             # Use the request_config that was already prepared and passed to this function
@@ -437,7 +446,7 @@ def execute_single_approach(approach, system_prompt, initial_query, client, mode
                 if initial_query:
                     messages.append({"role": "user", "content": initial_query})
 
-            logger.debug(f"none_approach kwargs: {kwargs}")
+            logger.debug(f"none_approach parameters: {sorted(kwargs)}")
             response = none_approach(original_messages=messages, client=client, model=model, request_id=request_id, **kwargs)
             # For none approach, we return the response and a token count of 0
             # since the full token count is already in the response
@@ -782,7 +791,11 @@ def check_api_key():
 
 class CompletionError(Exception):
     """Raised by the shared completion pipeline on processing failure.
-    Endpoints map it to an HTTP 500 JSON response."""
+    Endpoints map it to a JSON response with the given HTTP status."""
+
+    def __init__(self, message: str, status_code: int = 500):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class CompletionOutcome:
@@ -832,10 +845,17 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     prompt/messages extraction) and response shaping stay in the endpoints so
     each can keep its own protocol shape.
 
-    Raises CompletionError on processing failure; endpoints map that to an
-    HTTP 500 JSON response.
+    Raises CompletionError on processing failure; endpoints map that to a JSON
+    error response.
     """
-    logger.debug(f'Request data: {data}')
+    # Log field names only: values can hold credentials and private prompts
+    logger.debug(f'Request fields: {sorted(data)}, messages: {len(messages)}')
+
+    rejected_fields = OPERATOR_ONLY_REQUEST_FIELDS.intersection(data)
+    if rejected_fields:
+        raise CompletionError(
+            f"Fields not allowed in a request: {', '.join(sorted(rejected_fields))}. "
+            "Provider endpoints and credentials are configured on the server.", 400)
 
     stream = data.get('stream', False)
     model = data.get('model', server_config['model'])
@@ -872,7 +892,6 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         request_config['max_tokens'] = max_tokens
 
     optillm_approach = data.get('optillm_approach', server_config['approach'])
-    logger.debug(data)
     # MCTS params are resolved per-request in execute_single_approach: any
     # client-sent mcts_* values are already in request_config (copied from the
     # request body above) and the server defaults are used as the fallback there.
@@ -894,7 +913,13 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     base_url = server_config['base_url']
     default_client, api_key = get_config()
 
-    operation, approaches, model = parse_combined_approach(model, known_approaches, plugin_approaches)
+    # Include the code-executing slugs so that a disabled one is reported clearly
+    # instead of being mistaken for part of the model name
+    operation, approaches, model = parse_combined_approach(
+        model, known_approaches, {**plugin_approaches, **dict.fromkeys(CODE_EXECUTION_SLUGS)})
+    for slug in [*approaches, *(request_config.get(field) for field in PROXY_WRAP_FIELDS)]:
+        if is_disabled(slug):
+            raise CompletionError(disabled_message(slug), 403)
 
     # Start conversation logging if enabled
     request_id = None
@@ -959,8 +984,6 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
             # Pass through the request including the n parameter
             result, completion_tokens = execute_single_approach(approaches[0], system_prompt, initial_query, client, model, request_config, request_id, passthrough_messages)
 
-            logger.debug(f'Direct proxy response: {result}')
-
             # Log the final response and finalize conversation logging
             if conversation_logger and request_id:
                 conversation_logger.log_final_response(request_id, result)
@@ -1010,7 +1033,6 @@ def proxy():
 
     if auth_header and auth_header.startswith("Bearer "):
         bearer_token = auth_header.split("Bearer ")[1].strip()
-        logger.debug(f"Intercepted Bearer Token: {bearer_token}")
 
     messages = data.get('messages', [])
     stream = data.get('stream', False)
@@ -1018,7 +1040,7 @@ def proxy():
     try:
         outcome = _execute_completion(data, messages, bearer_token)
     except CompletionError as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), e.status_code
 
     # Batch mode returns the aggregated response as-is (no streaming wrapper,
     # matching the historical behavior of the batch path)
@@ -1090,7 +1112,7 @@ def proxy():
         conversation_logger.log_final_response(outcome.request_id, response_data)
         conversation_logger.finalize_conversation(outcome.request_id)
 
-    logger.debug(f'API response: {response_data}')
+    logger.debug('Returning API response')
     if outcome.request_id:
         logger.info(f'Request {outcome.request_id}: Completed')
     return jsonify(response_data), 200
@@ -1113,7 +1135,6 @@ def completions():
 
     if auth_header and auth_header.startswith("Bearer "):
         bearer_token = auth_header.split("Bearer ")[1].strip()
-        logger.debug(f"Intercepted Bearer Token: {bearer_token}")
 
     if data.get('stream', False):
         return jsonify({"error": "stream=true is not supported on /v1/completions yet; use /v1/chat/completions for streaming"}), 400
@@ -1136,7 +1157,7 @@ def completions():
             request_data['messages'] = [{"role": "user", "content": single_prompt}]
             outcomes.append(_execute_completion(request_data, request_data['messages'], bearer_token))
     except CompletionError as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), e.status_code
 
     choices = []
     completion_tokens_total = 0
@@ -1193,7 +1214,7 @@ def completions():
             conversation_logger.log_final_response(outcome.request_id, response_data)
             conversation_logger.finalize_conversation(outcome.request_id)
 
-    logger.debug(f'API response: {response_data}')
+    logger.debug('Returning API response')
     for outcome in outcomes:
         if outcome.request_id:
             logger.info(f'Request {outcome.request_id}: Completed')
@@ -1264,7 +1285,7 @@ def parse_args():
     # Define arguments and their corresponding environment variables
     args_env = [
         ("--optillm-api-key", "OPTILLM_API_KEY", str, "", "Optional API key for client authentication to optillm"),
-        ("--approach", "OPTILLM_APPROACH", str, "auto", "Inference approach to use", known_approaches + list(plugin_approaches.keys())),
+        ("--approach", "OPTILLM_APPROACH", str, "auto", "Inference approach to use", sorted({*known_approaches, *plugin_approaches, *CODE_EXECUTION_SLUGS})),
         ("--mcts-simulations", "OPTILLM_SIMULATIONS", int, 2, "Number of MCTS simulations"),
         ("--mcts-exploration", "OPTILLM_EXPLORATION", float, 0.2, "Exploration weight for MCTS"),
         ("--mcts-depth", "OPTILLM_DEPTH", int, 1, "Simulation depth for MCTS"),
@@ -1282,7 +1303,7 @@ def parse_args():
         ("--log-conversations", "OPTILLM_LOG_CONVERSATIONS", bool, False, "Enable conversation logging with full metadata"),
         ("--conversation-log-dir", "OPTILLM_CONVERSATION_LOG_DIR", str, str(Path.home() / ".optillm" / "conversations"), "Directory to save conversation logs"),
         ("--readurls-allow-internal", "OPTILLM_READURLS_ALLOW_INTERNAL", bool, False, "Allow the readurls plugin to fetch non-public/internal URLs (disables SSRF protection)"),
-        ("--enable-unsafe-plugins", "OPTILLM_ENABLE_UNSAFE_PLUGINS", str, "", "Comma-separated slugs of code-executing plugins (e.g. executecode) to enable; such plugins are disabled by default"),
+        ("--enable-unsafe-plugins", "OPTILLM_ENABLE_UNSAFE_PLUGINS", str, "", "Comma-separated slugs of code-executing approaches and plugins to enable (executecode, coc, z3); these are disabled by default"),
     ]
 
     for arg, env, type_, default, help_text, *extra in args_env:
@@ -1353,6 +1374,9 @@ def parse_args():
                     help="Path to CePO configuration file")
 
     args = parser.parse_args()
+
+    if args.approach in CODE_EXECUTION_SLUGS and args.approach not in parse_slugs(args.enable_unsafe_plugins):
+        parser.error(disabled_message(args.approach))
 
     # Convert argument names to match server_config keys
     args_dict = vars(args)
@@ -1552,6 +1576,9 @@ def main():
     if server_config_clean['optillm_api_key']:
         server_config_clean['optillm_api_key'] = '[REDACTED]'
     logger.info(f"Server configuration: {server_config_clean}")
+    if server_config['host'] not in ('127.0.0.1', 'localhost', '::1') and not server_config['optillm_api_key']:
+        logger.warning(f"Listening on {server_config['host']} without authentication: anyone who can reach this "
+                       "port can use your provider account. Set --optillm-api-key to require a key.")
 
     # Launch GUI if requested
     if server_config.get('launch_gui'):

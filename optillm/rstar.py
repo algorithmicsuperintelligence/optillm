@@ -89,20 +89,20 @@ class RStar:
 
     async def solve_async(self, question: str) -> str:
         self.original_question = question
-        logger.info(f"Solving question: {question}")
+        logger.info(f"Solving question ({len(question)} chars)")
         trajectories = await self.mcts_async(question)
         if not trajectories:
             logger.warning("No trajectories found. Unable to solve the question.")
             return "Unable to solve the question due to insufficient reasoning paths."
         final_trajectory = self.select_final_trajectory(trajectories)
-        logger.debug(f"Final trajectory: {[node.state for node in final_trajectory]}")
+        logger.debug(f"Final trajectory: {len(final_trajectory)} nodes")
         answers = [self.extract_answer(node.state) for node in final_trajectory]
         final_answer = self.select_best_answer(answers)
         logger.info(f"Selected final answer: {final_answer}")
         return final_answer, self.rstar_completion_tokens
 
     def generate_response(self, prompt: str) -> str:
-        logger.debug(f"Generating response for prompt: {prompt[:100]}...")
+        logger.debug(f"Generating response for prompt ({len(prompt)} chars)")
         provider_request = {
             "model": self.model_name,
             "messages": [
@@ -279,7 +279,7 @@ This rephrasing should help clarify the problem and guide the solution process."
     }
     
         prompt = prompts[action] + "\n\nIf you determine the final answer, explicitly state 'The final answer is [your numeric answer]' at the end of your response."
-        logger.debug(f"Created prompt for action {action}: {prompt}")
+        logger.debug(f"Created prompt for action {action} ({len(prompt)} chars)")
         return prompt
 
     def create_discriminator_prompt(self, partial_trajectory: List[Node]) -> str:
@@ -316,7 +316,7 @@ This rephrasing should help clarify the problem and guide the solution process."
             return 0.0  # If it's not a valid number, return a low score
 
     def extract_answer(self, final_state: str) -> Tuple[str, float]:
-        logger.debug(f"Extracting answer from state: {final_state}")
+        logger.debug(f"Extracting answer from state ({len(final_state)} chars)")
         # Keep the full numeric value when assigning rewards and counting votes.
         number_pattern = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
         patterns = [

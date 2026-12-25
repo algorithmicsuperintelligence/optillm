@@ -110,7 +110,7 @@ async def _run_mars_parallel(
     start_time = time.time()
 
     logger.info(f"🚀 MARS INITIALIZATION - Starting MARS with model: {model}")
-    logger.info(f"📝 PROBLEM: {initial_query[:200]}{'...' if len(initial_query) > 200 else ''}")
+    logger.info(f"📝 PROBLEM: {len(initial_query)} chars")
 
     # Initialize configuration - use lightweight config for coding if max_tokens <= 4000
     use_lightweight = request_config and request_config.get('max_tokens', 64000) <= 4000

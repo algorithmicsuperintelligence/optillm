@@ -1,9 +1,13 @@
+import logging
 import os
+import re
 import time
 import litellm
 from litellm import completion
 from litellm.utils import get_valid_models
 from typing import List, Dict, Any, Optional
+
+logger = logging.getLogger(__name__)
 
 # Configure litellm to drop unsupported parameters
 litellm.drop_params = True
@@ -18,6 +22,18 @@ SAFETY_SETTINGS = [
     ]
 ]
 
+# Parameters forwarded to LiteLLM. LiteLLM also accepts endpoints, credentials
+# and fallback models as keyword arguments, and optillm requests can carry
+# arbitrary extra fields, so only known generation parameters are passed on.
+FORWARDED_PARAMS = frozenset({
+    'temperature', 'top_p', 'top_k', 'min_p', 'n', 'stream', 'stream_options', 'stop', 'seed',
+    'max_tokens', 'max_completion_tokens', 'presence_penalty', 'frequency_penalty',
+    'repetition_penalty', 'logit_bias', 'logprobs', 'top_logprobs', 'response_format',
+    'tools', 'tool_choice', 'parallel_tool_calls', 'functions', 'function_call',
+    'reasoning_effort', 'reasoning', 'thinking', 'modalities', 'audio', 'prediction',
+    'service_tier', 'web_search_options', 'user', 'timeout', 'extra_headers', 'extra_body',
+})
+
 class LiteLLMWrapper:
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
         self.api_key = api_key
@@ -29,6 +45,15 @@ class LiteLLMWrapper:
         class Completions:
             @staticmethod
             def create(model: str, messages: List[Dict[str, str]], **kwargs):
+                # Some LiteLLM providers call the model name itself when it is a URL
+                if re.search(r'https?:', model, re.IGNORECASE):
+                    raise ValueError("Model names cannot contain a URL")
+
+                dropped = sorted(set(kwargs) - FORWARDED_PARAMS)
+                if dropped:
+                    logger.debug(f"Not forwarding parameters to LiteLLM: {dropped}")
+                    kwargs = {k: v for k, v in kwargs.items() if k in FORWARDED_PARAMS}
+
                 if model.startswith("gemini"):
                     response = completion(model=model, messages=messages, **kwargs, safety_settings=SAFETY_SETTINGS)
                 else:

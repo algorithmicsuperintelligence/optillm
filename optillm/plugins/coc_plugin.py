@@ -26,6 +26,7 @@ import importlib
 import json
 import nbformat
 from nbconvert.preprocessors import ExecutePreprocessor
+from optillm.code_execution import require_enabled
 import os
 import tempfile
 
@@ -122,8 +123,9 @@ def sanitize_code(code: str) -> str:
 
 def execute_code(code: str) -> Tuple[Any, str]:
     """Attempt to execute the code using Jupyter notebook kernel and return result or error."""
+    require_enabled(SLUG)
     logger.info("Attempting to execute code in notebook kernel")
-    logger.info(f"Code:\n{code}")
+    logger.debug(f"Code:\n{code}")
     
     try:
         # Sanitize the code first
@@ -285,7 +287,7 @@ def simulate_execution(code: str, error: str, client, model: str) -> Tuple[Any, 
 def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str, int]:
     """Main Chain of Code execution function."""
     logger.info("Starting Chain of Code execution")
-    logger.info(f"Query: {initial_query}")
+    logger.info(f"Query: {len(initial_query)} chars")
     
     # Initial code generation
     messages = [

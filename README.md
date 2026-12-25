@@ -278,7 +278,7 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | PlanSearch | `plansearch` | Search over candidate plans for solving a problem in natural language |
 | ReRead | `re2` | Improves reasoning by processing queries twice |
 | Self-Consistency | `self_consistency` | An advanced self-consistency method |
-| Z3 Solver | `z3` | Uses the Z3 theorem prover for logical reasoning |
+| Z3 Solver | `z3` | Uses the Z3 theorem prover for logical reasoning. **Disabled by default**; see [Security](#security) |
 | R* Algorithm | `rstar` | The R* algorithm for problem solving |
 | LEAP | `leap` | Learns task-specific principles from few-shot examples |
 | Round Trip Optimization | `rto` | Optimizes responses through a round-trip process |
@@ -302,7 +302,7 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | Majority Voting | `majority_voting` | Generates k candidate solutions and selects the most frequent answer (default k=8) |
 | [MCP Client](#mcp-plugin) | `mcp` | Model Context Protocol client for using any LLM with any MCP server |
 | Router | `router` | Uses the [optillm-modernbert-large](https://huggingface.co/codelion/optillm-modernbert-large) model to route requests to approaches based on the prompt |
-| Chain-of-Code | `coc` | Combines CoT with code execution and LLM-based code simulation |
+| Chain-of-Code | `coc` | Combines CoT with code execution and LLM-based code simulation. **Disabled by default**; see [Security](#security) |
 | Memory | `memory` | Short-term memory layer for unbounded context length with any LLM. Set `OPTILLM_MEMORY_FILE` to persist memories across requests |
 | Compact | `compact` | Compresses conversation context that exceeds a token budget into a structured summary, keeping recent turns verbatim |
 | Privacy | `privacy` | Anonymizes PII in the request and restores it in the response |
@@ -419,12 +419,14 @@ Parameters can be passed on the command line. Most can also be set as environmen
 
 **Network binding and authentication.** The server binds to `127.0.0.1` by default. Use `--host 0.0.0.0` to allow external connections, and only on trusted networks or with authentication enabled. Set `--optillm-api-key` (or `OPTILLM_API_KEY`) to require clients to send `Authorization: Bearer <key>`.
 
-**Code execution.** The `executecode` plugin runs Python from requests and LLM responses in a live Jupyter kernel with no sandboxing, so it is disabled unless you opt in. Only enable it in single-user, air-gapped environments where whoever submits requests is trusted with full access to the host.
+**Code execution.** `executecode`, `coc`, and `z3` run model-generated Python on the host with no sandboxing, so they are disabled unless you opt in. Only enable them where everyone who can submit requests is trusted with full access to the host.
 
 ```bash
-optillm --enable-unsafe-plugins=executecode
-# or: export OPTILLM_ENABLE_UNSAFE_PLUGINS=executecode
+optillm --enable-unsafe-plugins=executecode,coc,z3
+# or: export OPTILLM_ENABLE_UNSAFE_PLUGINS=executecode,coc,z3
 ```
+
+**Provider endpoints and credentials.** These can only be set on the server. Requests that include fields such as `api_base` or `api_key` are rejected.
 
 **URL fetching.** The `readurls` plugin blocks requests to non-public destinations (private, loopback, link-local, and reserved addresses such as the cloud metadata IP `169.254.169.254`) to prevent SSRF. Every redirect hop is re-validated and unresolvable hosts are rejected. Only opt out on trusted networks that need internal URL fetching:
 

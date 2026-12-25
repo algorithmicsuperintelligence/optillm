@@ -15,7 +15,7 @@ def mixture_of_agents(system_prompt: str, initial_query: str, client, model: str
 
     completions = []
 
-    logger.debug(f"Generating initial completions for query: {initial_query}")
+    logger.debug(f"Generating initial completions for query ({len(initial_query)} chars)")
     
     try:
         # Try to generate 3 completions in a single API call using n parameter

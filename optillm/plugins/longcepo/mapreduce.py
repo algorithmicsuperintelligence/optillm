@@ -72,7 +72,7 @@ def mapreduce(
         Tuple[str, CBLog]: Final extracted answer and updated log object.
     """
 
-    logger.info(f"MapReduce query: {query}")
+    logger.info(f"MapReduce query: {len(query)} chars")
 
     qa_history_stub = (
         f"\n\nAnswers to related questions:\n\n{qa_history}" if qa_history else ""

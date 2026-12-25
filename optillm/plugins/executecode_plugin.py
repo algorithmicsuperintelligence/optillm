@@ -6,6 +6,8 @@ import os
 import tempfile
 import json
 
+from optillm.code_execution import require_enabled
+
 SLUG = "executecode"
 
 EXECUTE_CODE_PROMPT = '''Generate Python code to solve this problem. Put the code in a ```python block. The code:
@@ -24,6 +26,7 @@ def extract_python_code(text: str) -> List[str]:
 
 def execute_code(code: str) -> str:
     """Execute Python code in a Jupyter notebook environment."""
+    require_enabled(SLUG)
     
     notebook = nbformat.v4.new_notebook()
     notebook['cells'] = [nbformat.v4.new_code_cell(code)]

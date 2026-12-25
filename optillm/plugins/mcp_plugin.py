@@ -851,8 +851,8 @@ async def run(system_prompt: str, initial_query: str, client, model: str) -> Tup
         Tuple of (response text, token usage)
     """
     logger.info(f"MCP Plugin run called with model: {model}")
-    logger.debug(f"System prompt: {system_prompt[:100]}...")
-    logger.debug(f"Initial query: {initial_query}")
+    logger.debug(f"System prompt: {len(system_prompt)} chars")
+    logger.debug(f"Initial query: {len(initial_query)} chars")
     
     try:
         # Load configuration

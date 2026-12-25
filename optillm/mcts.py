@@ -50,7 +50,7 @@ class MCTS:
         return node
 
     def expand(self, node: MCTSNode) -> MCTSNode:
-        logger.debug(f"Expanding node. Current state: {node.state}")
+        logger.debug(f"Expanding node with {len(node.state.conversation_history)} messages")
         actions = self.generate_actions(node.state)
         logger.debug(f"Generated {len(actions)} possible actions")
         for i, action in enumerate(actions):
@@ -65,7 +65,7 @@ class MCTS:
         return selected_child
 
     def simulate(self, node: MCTSNode) -> float:
-        logger.debug(f"Starting simulation from node. Current query: {node.state.current_query}")
+        logger.debug(f"Starting simulation from node")
         state = node.state
         for i in range(self.simulation_depth):
             if self.is_terminal(state):
@@ -176,7 +176,7 @@ class MCTS:
             next_query = response.choices[0].message.content
 
         self.completion_tokens += response.usage.completion_tokens
-        logger.info(f"Generated next user query: {next_query}")
+        logger.info(f"Generated next user query ({len(next_query)} chars)")
         return DialogueState(state.system_prompt, new_history, next_query)
 
     def is_terminal(self, state: DialogueState) -> bool:
@@ -229,8 +229,8 @@ def chat_with_mcts(system_prompt: str, initial_query: str, client, model: str, n
     logger.info(f"Parameters: num_simulations={num_simulations}, exploration_weight={exploration_weight}, simulation_depth={simulation_depth}")
     mcts = MCTS(simulation_depth=simulation_depth, exploration_weight=exploration_weight, client=client, model=model, request_config=request_config, request_id=request_id)
     initial_state = DialogueState(system_prompt, [], initial_query)
-    logger.info(f"Initial query: {initial_query}")
+    logger.info(f"Initial query: {len(initial_query)} chars")
     final_state = mcts.search(initial_state, num_simulations)
     response = final_state.conversation_history[-1]['content'] if final_state.conversation_history else ""
-    logger.info(f"MCTS chat complete. Final response: {response[:100]}...")
+    logger.info(f"MCTS chat complete. Final response: {len(response)} chars")
     return response, mcts.completion_tokens

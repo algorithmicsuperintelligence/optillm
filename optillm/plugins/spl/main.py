@@ -52,7 +52,7 @@ def run_spl(system_prompt: str, initial_query: str, client, model: str, request_
         Tuple[str, int]: The LLM response and token count
     """
     start_time = time.time()
-    logger.info(f"Starting SPL plugin execution for query: {initial_query[:100]}...")
+    logger.info(f"Starting SPL plugin execution for query ({len(initial_query)} chars)")
     
     # Check if we should enable learning mode
     learning_mode = False

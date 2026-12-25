@@ -123,7 +123,7 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
     return scores
 
 def extract_answer(final_state: str) -> Tuple[str, float]:
-    logger.debug(f"Extracting answer from state: {final_state}")
+    logger.debug(f"Extracting answer from state ({len(final_state)} chars)")
     patterns = [
         r"The answer is (\d+)",
         r"The final answer is (\d+)",
@@ -215,7 +215,7 @@ def inference_time_pv_game(system_prompt: str, initial_query: str, client, model
             
             pvg_completion_tokens += response.usage.completion_tokens
             initial_query = response.choices[0].message.content
-            logger.debug(f"Refined query: {initial_query}")
+            logger.debug(f"Refined query ({len(initial_query)} chars)")
 
     logger.info(f"Inference-time PV game completed. Best solution score: {best_score}")
 

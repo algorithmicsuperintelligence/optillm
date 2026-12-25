@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "optillm"
-version = "0.4.1"
+version = "0.4.2"
 description = "OpenAI API-compatible optimizing inference proxy that improves LLM accuracy on reasoning tasks with 20+ techniques, no training required."
 keywords = ["llm", "inference", "llm-inference", "optimization", "proxy", "openai-api", "llm-gateway", "reasoning", "test-time-compute", "inference-time-compute", "mixture-of-agents", "best-of-n", "monte-carlo-tree-search", "chain-of-thought", "agents", "mcp"]
 readme = "README.md"

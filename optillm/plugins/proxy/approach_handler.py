@@ -8,6 +8,8 @@ import inspect
 from typing import Optional, Tuple, Dict, Any
 from pathlib import Path
 
+from optillm.code_execution import disabled_message, is_disabled
+
 logger = logging.getLogger(__name__)
 
 class ApproachHandler:
@@ -24,6 +26,10 @@ class ApproachHandler:
         Try to handle the given name as an approach or plugin.
         Returns None if not found, otherwise returns (response, tokens)
         """
+        if is_disabled(name):
+            logger.warning(disabled_message(name))
+            return None
+
         # Lazy discovery
         if not self._discovered:
             self._discover_handlers()

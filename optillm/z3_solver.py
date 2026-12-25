@@ -11,6 +11,7 @@ import multiprocessing
 import traceback
 import optillm
 from optillm import conversation_logger
+from optillm.code_execution import require_enabled
 
 class TimeoutException(Exception):
     pass
@@ -403,8 +404,9 @@ Response:
         return {"status": "failed", "output": "Failed to solve after multiple attempts."}
 
     def execute_solver_code(self, code: str) -> str:
+        require_enabled('z3')
         logging.info("Executing Z3 and SymPy solver code")
-        logging.info(f"Code: {code}")
+        logging.debug(f"Code: {code}")
         
         # Parse the code into an AST
         try:
