@@ -24,6 +24,7 @@ from .answer_extraction import (
     extract_clean_answer,
     wrap_with_thinking_tags,
 )
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -570,7 +571,7 @@ def _synthesize_final_solution(
             response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
             conversation_logger.log_provider_call(request_id, provider_request, response_dict)
 
-        final_solution = response.choices[0].message.content.strip()
+        final_solution = response_text(response, 'MARS synthesis').strip()
 
         # Calculate synthesis compression ratio
         output_chars = len(final_solution)

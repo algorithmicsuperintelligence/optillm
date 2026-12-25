@@ -2,6 +2,7 @@ import re
 import logging
 import optillm
 from optillm import conversation_logger
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def cot_reflection(system_prompt, initial_query, client, model: str, return_full
         optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
 
     # Extract the full response
-    full_response = response.choices[0].message.content
+    full_response = response_text(response, 'cot_reflection')
     cot_completion_tokens += response.usage.completion_tokens
     logger.info(f"CoT with Reflection :\n{full_response}")
 

@@ -1,5 +1,6 @@
 import logging
 import os
+import random
 import re
 import time
 import litellm
@@ -34,6 +35,22 @@ FORWARDED_PARAMS = frozenset({
     'service_tier', 'web_search_options', 'user', 'timeout', 'extra_headers', 'extra_body',
 })
 
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504, 529})
+
+def _completion_with_retries(**kwargs):
+    """Retry throttled and transient failures with backoff, like the OpenAI client does."""
+    from optillm.server import server_config
+    max_retries = max(0, server_config.get('max_retries', 2))
+    for attempt in range(max_retries + 1):
+        try:
+            return completion(**kwargs)
+        except Exception as e:
+            if attempt >= max_retries or getattr(e, 'status_code', None) not in RETRYABLE_STATUS_CODES:
+                raise
+            delay = min(2 ** attempt, 30) * random.uniform(0.75, 1.25)
+            logger.warning(f"Provider returned {e.status_code}, retrying in {delay:.1f}s ({attempt + 1}/{max_retries})")
+            time.sleep(delay)
+
 class LiteLLMWrapper:
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
         self.api_key = api_key
@@ -55,9 +72,9 @@ class LiteLLMWrapper:
                     kwargs = {k: v for k, v in kwargs.items() if k in FORWARDED_PARAMS}
 
                 if model.startswith("gemini"):
-                    response = completion(model=model, messages=messages, **kwargs, safety_settings=SAFETY_SETTINGS)
+                    response = _completion_with_retries(model=model, messages=messages, **kwargs, safety_settings=SAFETY_SETTINGS)
                 else:
-                    response = completion(model=model, messages=messages, **kwargs)
+                    response = _completion_with_retries(model=model, messages=messages, **kwargs)
                 # Convert LiteLLM response to match OpenAI response structure
                 return response
 

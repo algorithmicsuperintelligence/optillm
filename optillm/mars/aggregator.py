@@ -13,6 +13,7 @@ from datetime import datetime
 from optillm import conversation_logger
 from .workspace import MARSWorkspace, AgentSolution
 from .prompts import SINGLE_REFINEMENT_PROMPT, MULTI_AGGREGATION_PROMPT
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -285,7 +286,7 @@ class MARSAggregator:
                 response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
                 conversation_logger.log_provider_call(request_id, provider_request, response_dict)
 
-            solution = response.choices[0].message.content.strip()
+            solution = response_text(response, 'MARS aggregation').strip()
 
             # Extract reasoning tokens using correct nested structure (matching agent.py fix)
             reasoning_tokens = 0

@@ -188,6 +188,8 @@ def extract_llm_response(response):
             - Finish reason (or None if unavailable).
     """
     # Case 1: non-streaming response (dict-like object)
+    if hasattr(response, "choices") and not response.choices:
+        raise ValueError("cepo: the provider returned an empty response")
     if hasattr(response, "choices") and hasattr(response.choices[0], "message"):
         content = response.choices[0].message.content
         if content:

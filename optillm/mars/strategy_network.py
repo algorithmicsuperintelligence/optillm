@@ -13,6 +13,7 @@ from collections import defaultdict
 
 from optillm import conversation_logger
 from .workspace import AgentSolution, MARSWorkspace
+from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ SUCCESS_INDICATORS: [indicator1], [indicator2]"""
                 response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
                 conversation_logger.log_provider_call(request_id, provider_request, response_dict)
 
-            analysis = response.choices[0].message.content.strip()
+            analysis = response_text(response, 'MARS strategy network').strip()
 
             # Parse the structured response
             strategy_data = self._parse_strategy_analysis(analysis)
@@ -367,7 +368,7 @@ Respond with just the category name."""
                 }
             )
 
-            classification = response.choices[0].message.content.strip().lower()
+            classification = response_text(response, 'MARS strategy network').strip().lower()
 
             # Validate classification
             valid_types = ['algebra', 'geometry', 'combinatorics', 'number_theory', 'calculus', 'discrete_math', 'probability']
@@ -500,7 +501,7 @@ Enhanced Solution:"""
                 response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
                 conversation_logger.log_provider_call(request_id, provider_request, response_dict)
 
-            enhanced_solution_text = response.choices[0].message.content.strip()
+            enhanced_solution_text = response_text(response, 'MARS strategy network').strip()
 
             # Extract reasoning tokens
             reasoning_tokens = 0

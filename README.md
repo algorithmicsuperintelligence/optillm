@@ -310,7 +310,7 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | Execute Code | `executecode` | Runs Python code from requests and LLM responses. **Disabled by default**; see [Security](#security) |
 | JSON | `json` | Structured outputs using the outlines library; supports pydantic types and JSON schema |
 | GenSelect | `genselect` | Generates multiple candidates and selects the best based on quality criteria |
-| Web Search | `web_search` | Performs Google searches using Chrome automation (Selenium) |
+| Web Search | `web_search` | Performs Google searches using Chrome automation (Selenium); needs Chrome installed, so it does not work in the Docker images |
 | [Deep Research](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/deep_research) | `deep_research` | Test-Time Diffusion Deep Researcher (TTD-DR) for research reports using iterative refinement |
 | [Proxy](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/proxy) | `proxy` | Load balancing and failover across LLM providers with health monitoring and round-robin routing |
 | [Streaming Hints](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/streaming_hints) | `streaming_hints` | Watches reasoning as it is generated and injects relevant hints from a memory bank at moments of uncertainty |
@@ -374,6 +374,8 @@ Parameters can be passed on the command line. Most can also be set as environmen
 | `--host` | Host address to bind the server | `127.0.0.1` |
 | `--port` | Port to run the proxy on | 8000 |
 | `--optillm-api-key` | Optional API key for client authentication to optillm | `""` |
+| `--max-retries` | Times to retry a provider call that is throttled or fails temporarily | 2 |
+| `--max-concurrent-calls` | Maximum provider calls in flight at once, to stay under a rate limit (0 for no limit) | 0 |
 | `--n` | Number of final responses to return | 1 |
 | `--return-full-response` | Return the full response including the CoT with `<thinking>` tags | `False` |
 | `--mcts-simulations` | Number of MCTS simulations | 2 |

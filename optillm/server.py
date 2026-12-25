@@ -38,6 +38,7 @@ from optillm.cepo.cepo import cepo, CepoConfig, init_cepo_config
 from optillm.mars import multi_agent_reasoning_system
 from optillm.batching import RequestBatcher, BatchingError
 from optillm.conversation_logger import ConversationLogger
+from optillm.provider_client import ProviderClient, set_max_concurrent_calls
 import optillm.conversation_logger
 
 # Setup logging
@@ -65,6 +66,7 @@ def get_config():
     import httpx
 
     API_KEY = None
+    max_retries = server_config.get('max_retries', 2)
 
     # Create httpx client with SSL configuration
     ssl_verify = server_config.get('ssl_verify', True)
@@ -90,17 +92,17 @@ def get_config():
         API_KEY = os.environ.get("CEREBRAS_API_KEY")
         base_url = server_config['base_url']
         if base_url != "":
-            default_client = Cerebras(api_key=API_KEY, base_url=base_url, http_client=http_client)
+            default_client = Cerebras(api_key=API_KEY, base_url=base_url, http_client=http_client, max_retries=max_retries)
         else:
-            default_client = Cerebras(api_key=API_KEY, http_client=http_client)
+            default_client = Cerebras(api_key=API_KEY, http_client=http_client, max_retries=max_retries)
     elif os.environ.get("OPENAI_API_KEY"):
         API_KEY = os.environ.get("OPENAI_API_KEY")
         base_url = server_config['base_url']
         if base_url != "":
-            default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client)
+            default_client = OpenAI(api_key=API_KEY, base_url=base_url, http_client=http_client, max_retries=max_retries)
             logger.info(f"Created OpenAI client with base_url: {base_url}")
         else:
-            default_client = OpenAI(api_key=API_KEY, http_client=http_client)
+            default_client = OpenAI(api_key=API_KEY, http_client=http_client, max_retries=max_retries)
             logger.info("Created OpenAI client without base_url")
     elif os.environ.get("AZURE_OPENAI_API_KEY"):
         API_KEY = os.environ.get("AZURE_OPENAI_API_KEY")
@@ -111,7 +113,8 @@ def get_config():
                 api_key=API_KEY,
                 api_version=API_VERSION,
                 azure_endpoint=AZURE_ENDPOINT,
-                http_client=http_client
+                http_client=http_client,
+                max_retries=max_retries
             )
         else:
             from azure.identity import DefaultAzureCredential, get_bearer_token_provider
@@ -121,7 +124,8 @@ def get_config():
                 api_version=API_VERSION,
                 azure_endpoint=AZURE_ENDPOINT,
                 azure_ad_token_provider=token_provider,
-                http_client=http_client
+                http_client=http_client,
+                max_retries=max_retries
             )
     else:
         # Import the LiteLLM wrapper
@@ -199,6 +203,8 @@ server_config = {
     'ssl_cert_path': '',
     'readurls_allow_internal': False,
     'enable_unsafe_plugins': '',
+    'max_retries': 2,
+    'max_concurrent_calls': 0,
 }
 
 # List of known approaches
@@ -430,6 +436,7 @@ def execute_single_approach(approach, system_prompt, initial_query, client, mode
             # Remove items that are handled separately by the framework
             # Note: 'n' is NOT removed - the none_approach passes it to the client which handles multiple completions
             kwargs.pop('stream', None)  # stream is handled by proxy()
+            kwargs.pop('optillm_approach', None)
 
             # _execute_completion copies max_completion_tokens to max_tokens for approaches;
             # don't forward the copy, since o-series and gpt-5 models reject max_tokens.
@@ -595,7 +602,7 @@ def execute_n_times(n: int, approaches, operation: str, system_prompt: str, init
         return responses[0], total_tokens
     return responses, total_tokens
 
-def generate_streaming_response(final_response, model):
+def generate_streaming_response(final_response, model, usage=None):
     # Generate a unique response ID
     response_id = f"chatcmpl-{int(time.time()*1000)}"
     created = int(time.time())
@@ -619,6 +626,16 @@ def generate_streaming_response(final_response, model):
             "created": created,
             "model": model,
             "choices": [{"delta": {"role": "assistant", "content": final_response}, "index": 0, "finish_reason": "stop"}],
+        }) + "\n\n"
+
+    if usage:
+        yield "data: " + json.dumps({
+            "id": response_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [],
+            "usage": usage,
         }) + "\n\n"
 
     # Yield the final message to indicate the stream has ended
@@ -655,7 +672,12 @@ def generate_streaming_completion(completion, model, include_usage=False):
         if message.get('tool_calls'):
             # Streamed tool call deltas must carry their position in the list
             delta['tool_calls'] = [{"index": i, **tool_call} for i, tool_call in enumerate(message['tool_calls'])]
-        yield chunk([{"index": choice.get('index', 0), "delta": delta, "finish_reason": None}])
+        content_choice = {"index": choice.get('index', 0), "delta": delta, "finish_reason": None}
+        # The built-in server returns logprobs on the message
+        logprobs = choice.get('logprobs') or message.get('logprobs')
+        if logprobs:
+            content_choice['logprobs'] = logprobs
+        yield chunk([content_choice])
         yield chunk([{"index": choice.get('index', 0), "delta": {}, "finish_reason": choice.get('finish_reason') or "stop"}])
 
     if include_usage and completion.get('usage'):
@@ -806,18 +828,40 @@ class CompletionOutcome:
               (e.g. proxy) / batch mode
     completion_tokens: usage count reported by the approach
     model: dispatch model name (approach-prefixed)
+    prompt_tokens: prompt tokens of all provider calls made for the request
     passthrough: None on the normal path, 'dict' when response is a
                  passthrough completion dict, 'batch' for batch mode
     request_id: conversation logging id (or None)
     """
-    __slots__ = ('response', 'completion_tokens', 'model', 'passthrough', 'request_id')
+    __slots__ = ('response', 'completion_tokens', 'model', 'passthrough', 'request_id', 'prompt_tokens')
 
-    def __init__(self, response, completion_tokens, model, passthrough, request_id):
+    def __init__(self, response, completion_tokens, model, passthrough, request_id, prompt_tokens=0):
         self.response = response
         self.completion_tokens = completion_tokens
         self.model = model
         self.passthrough = passthrough
         self.request_id = request_id
+        self.prompt_tokens = prompt_tokens
+
+
+def _count_prompt_tokens(client, system_prompt: str, initial_query: str) -> int:
+    """Prompt tokens used by all provider calls of a request.
+
+    Plugins that bring their own client (e.g. proxy) are not counted by
+    ProviderClient; estimate those from the prompt at 4 characters per token.
+    """
+    return client.prompt_tokens or max(1, len(f"{system_prompt}{initial_query}") // 4)
+
+
+def _build_usage(prompt_tokens: int, completion_tokens: int, texts) -> dict:
+    return {
+        'prompt_tokens': prompt_tokens,
+        'completion_tokens': completion_tokens,
+        'total_tokens': prompt_tokens + completion_tokens,
+        'completion_tokens_details': {
+            'reasoning_tokens': sum(count_reasoning_tokens(text) for text in texts if isinstance(text, str))
+        }
+    }
 
 
 def _normalize_response_texts(response):
@@ -945,11 +989,12 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
     if bearer_token != "" and bearer_token.startswith("sk-"):
         api_key = bearer_token
         if base_url != "":
-            client = OpenAI(api_key=api_key, base_url=base_url)
+            client = OpenAI(api_key=api_key, base_url=base_url, max_retries=server_config.get('max_retries', 2))
         else:
-            client = OpenAI(api_key=api_key)
+            client = OpenAI(api_key=api_key, max_retries=server_config.get('max_retries', 2))
     else:
         client = default_client
+    client = ProviderClient(client)
 
     try:
         # Route to batch processing if batch mode is enabled
@@ -1021,7 +1066,8 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
             logger.exception("Debug request exception")
         raise CompletionError(str(e))
 
-    return CompletionOutcome(response, completion_tokens, model, None, request_id)
+    return CompletionOutcome(response, completion_tokens, model, None, request_id,
+                             _count_prompt_tokens(client, system_prompt, initial_query))
 
 
 @app.route('/v1/chat/completions', methods=['POST'])
@@ -1058,7 +1104,9 @@ def proxy():
                 logger.info(f'Request {outcome.request_id}: Completed (streaming response)')
             return Response(generate_streaming_completion(outcome.response, outcome.model, include_usage), content_type='text/event-stream')
         response = _normalize_response_texts(outcome.response)
-        return Response(generate_streaming_response(response, outcome.model), content_type='text/event-stream')
+        usage = _build_usage(outcome.prompt_tokens, outcome.completion_tokens,
+                             response if isinstance(response, list) else [response]) if include_usage else None
+        return Response(generate_streaming_response(response, outcome.model, usage), content_type='text/event-stream')
 
     if isinstance(outcome.response, dict):
         # Full completion dict: return it directly
@@ -1068,23 +1116,11 @@ def proxy():
 
     response = _normalize_response_texts(outcome.response)
 
-    # Calculate reasoning tokens from the response
-    reasoning_tokens = 0
-    if isinstance(response, str):
-        reasoning_tokens = count_reasoning_tokens(response)
-    elif isinstance(response, list) and response:
-        # For multiple responses, sum up reasoning tokens from all
-        reasoning_tokens = sum(count_reasoning_tokens(resp) for resp in response if isinstance(resp, str))
-
     response_data = {
         'model': outcome.model,
         'choices': [],
-        'usage': {
-            'completion_tokens': outcome.completion_tokens,
-            'completion_tokens_details': {
-                'reasoning_tokens': reasoning_tokens
-            }
-        }
+        'usage': _build_usage(outcome.prompt_tokens, outcome.completion_tokens,
+                              response if isinstance(response, list) else [response])
     }
 
     if isinstance(response, list):
@@ -1161,7 +1197,7 @@ def completions():
 
     choices = []
     completion_tokens_total = 0
-    reasoning_tokens_total = 0
+    prompt_tokens_total = 0
     passthrough_usage = None
     model = outcomes[-1].model
 
@@ -1184,7 +1220,7 @@ def completions():
         response = _normalize_response_texts(outcome.response)
         texts = response if isinstance(response, list) else [response]
         completion_tokens_total += outcome.completion_tokens
-        reasoning_tokens_total += sum(count_reasoning_tokens(text) for text in texts if isinstance(text, str))
+        prompt_tokens_total += outcome.prompt_tokens
         for text in texts:
             choices.append({
                 'index': len(choices),
@@ -1199,12 +1235,8 @@ def completions():
         'created': int(time.time()),
         'model': model,
         'choices': choices,
-        'usage': passthrough_usage if passthrough_usage is not None else {
-            'completion_tokens': completion_tokens_total,
-            'completion_tokens_details': {
-                'reasoning_tokens': reasoning_tokens_total
-            }
-        }
+        'usage': passthrough_usage if passthrough_usage is not None else _build_usage(
+            prompt_tokens_total, completion_tokens_total, [choice['text'] for choice in choices])
     }
 
     # Log the final response and finalize conversation logging for the normal
@@ -1295,6 +1327,8 @@ def parse_args():
         ("--rstar-c", "OPTILLM_RSTAR_C", float, 1.4, "Exploration constant for rStar algorithm"),
         ("--n", "OPTILLM_N", int, 1, "Number of final responses to be returned"),
         ("--return-full-response", "OPTILLM_RETURN_FULL_RESPONSE", bool, False, "Return the full response including the CoT with <thinking> tags"),
+        ("--max-retries", "OPTILLM_MAX_RETRIES", int, 2, "Times to retry a provider call that is throttled or fails temporarily"),
+        ("--max-concurrent-calls", "OPTILLM_MAX_CONCURRENT_CALLS", int, 0, "Maximum provider calls in flight at once, to stay under a rate limit (0 for no limit)"),
         ("--host", "OPTILLM_HOST", str, "127.0.0.1", "Host address to bind the server to (use 0.0.0.0 to allow external connections)"),
         ("--port", "OPTILLM_PORT", int, 8000, "Specify the port to run the proxy"),
         ("--log", "OPTILLM_LOG", str.lower, "info", "Specify the logging level", list(logging_levels.keys())),
@@ -1404,6 +1438,8 @@ def main():
     # Reload plugins now that server_config reflects the CLI/env options, so
     # --enable-unsafe-plugins (and --plugins-dir) take effect for the loaded set.
     load_plugins()
+
+    set_max_concurrent_calls(server_config['max_concurrent_calls'])
 
     port = server_config['port']
 
@@ -1523,6 +1559,8 @@ def main():
                             "finish_reason": "stop"
                         }]
 
+                    completion_tokens = completion_tokens if isinstance(completion_tokens, int) else 0
+                    prompt_tokens = _count_prompt_tokens(client, system_prompt, initial_query)
                     response_dict = {
                         "id": f"chatcmpl-{int(time.time()*1000)}-{i}",
                         "object": "chat.completion",
@@ -1530,9 +1568,9 @@ def main():
                         "model": model,
                         "choices": choices,
                         "usage": {
-                            "prompt_tokens": 0,  # Will be calculated properly later
-                            "completion_tokens": completion_tokens if isinstance(completion_tokens, int) else 0,
-                            "total_tokens": completion_tokens if isinstance(completion_tokens, int) else 0
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": completion_tokens,
+                            "total_tokens": prompt_tokens + completion_tokens
                         }
                     }
 

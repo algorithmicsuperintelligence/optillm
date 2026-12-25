@@ -1552,10 +1552,15 @@ class InferencePipeline:
                 self.input_length = input_length
 
             def __call__(self, input_ids, scores, **kwargs):
+                # One flag per sequence, so each completion stops on its own match.
+                # The prompt is excluded: it may end with a stop sequence.
+                generated = input_ids[:, self.input_length:]
+                done = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
                 for stop_ids in self.stop_ids:
-                    if input_ids[0, -len(stop_ids):].tolist() == stop_ids:
-                        return True
-                return False
+                    if stop_ids and generated.shape[1] >= len(stop_ids):
+                        target = torch.tensor(stop_ids, device=input_ids.device)
+                        done |= (generated[:, -len(stop_ids):] == target).all(dim=1)
+                return done
 
         return StoppingCriteriaList([
             StopSequenceCriteria(

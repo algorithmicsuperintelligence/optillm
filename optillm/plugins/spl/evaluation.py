@@ -17,6 +17,7 @@ from optillm.plugins.spl.config import (
     MAX_STRATEGIES_FOR_INFERENCE,
     MIN_SUCCESS_RATE_FOR_INFERENCE
 )
+from optillm.provider_client import response_text
 
 # Setup logging
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def evaluate_strategy_effectiveness(response: str, thinking: Optional[str], sele
             )
             
             # Get the response and extract final answer (remove thinking blocks)
-            result_text = eval_response.choices[0].message.content
+            result_text = response_text(eval_response, 'spl')
             final_result, eval_thinking = extract_thinking(result_text)
             
             # Clean up and normalize the result
@@ -217,14 +218,14 @@ def refine_strategy(strategy: Strategy, problem: str, response: str, thinking: O
             max_tokens=DEFAULT_MAX_TOKENS  # Increased token limit for reasoning LLMs
         )
         
-        response_text = refine_response.choices[0].message.content
+        raw_text = response_text(refine_response, 'spl')
         
         # Extract refined strategy and thinking
-        refined_text, refinement_thinking = extract_thinking(response_text)
+        refined_text, refinement_thinking = extract_thinking(raw_text)
         if not refined_text.strip():
-            refined_text = response_text  # Use full response if extraction failed
+            refined_text = raw_text  # Use full response if extraction failed
         
-        logger.debug(f"Strategy refinement - raw response: '{response_text}'")
+        logger.debug(f"Strategy refinement - raw response: '{raw_text}'")
         logger.debug(f"Strategy refinement - final text after removing thinking: '{refined_text}'")
         
         # Create a copy of the strategy with the refined text

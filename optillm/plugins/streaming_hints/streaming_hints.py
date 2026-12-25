@@ -90,6 +90,8 @@ def run_streaming_hints(
             params["temperature"] = temperature
 
         response = client.chat.completions.create(**params)
+        if not response.choices:
+            raise ValueError("streaming_hints: the provider returned an empty response")
         choice = response.choices[0]
         text = choice.message.content or ""
         used_tokens = response.usage.completion_tokens if response.usage is not None else 0

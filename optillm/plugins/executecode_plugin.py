@@ -7,6 +7,7 @@ import tempfile
 import json
 
 from optillm.code_execution import require_enabled
+from optillm.provider_client import response_text
 
 SLUG = "executecode"
 
@@ -85,7 +86,7 @@ def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str
             messages=messages,
         )
         
-        return response.choices[0].message.content.strip(), response.usage.completion_tokens
+        return response_text(response, 'executecode').strip(), response.usage.completion_tokens
     else:
         # Get initial response from the model
         messages = [
@@ -98,7 +99,7 @@ def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str
             messages=messages,
         )
         
-        initial_response = response.choices[0].message.content.strip()
+        initial_response = response_text(response, 'executecode').strip()
         response_code = extract_python_code(initial_response)
         
         if response_code:
@@ -114,6 +115,6 @@ def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str
                 messages=messages,
             )
             
-            return final_response.choices[0].message.content.strip(), response.usage.completion_tokens + final_response.usage.completion_tokens
+            return response_text(final_response, 'executecode').strip(), response.usage.completion_tokens + final_response.usage.completion_tokens
         else:
             return initial_response, response.usage.completion_tokens

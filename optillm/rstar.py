@@ -8,6 +8,7 @@ import aiohttp
 from concurrent.futures import ThreadPoolExecutor
 import optillm
 from optillm import conversation_logger
+from optillm.provider_client import response_text
 
 # Set up logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -120,7 +121,7 @@ class RStar:
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
         self.rstar_completion_tokens += response.usage.completion_tokens
-        generated_response = response.choices[0].message.content.strip()
+        generated_response = response_text(response, 'rstar').strip()
         logger.debug(f"Generated response: {generated_response}")
         return generated_response
     
