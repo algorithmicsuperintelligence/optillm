@@ -46,6 +46,8 @@ class Memory:
         request fail at startup.
         """
         try:
+            # The path is set by the operator, never by a request
+            # frame: ignore[path_traversal]
             with open(self.persist_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except FileNotFoundError:

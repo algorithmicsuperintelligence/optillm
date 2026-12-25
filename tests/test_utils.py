@@ -24,6 +24,8 @@ def setup_test_env():
 
 def get_test_client(base_url: str = "http://localhost:8000/v1") -> OpenAI:
     """Get OpenAI client configured for local optillm"""
+    # Placeholder key for the local test server
+    # frame: ignore[hardcoded_secret]
     return OpenAI(api_key="optillm", base_url=base_url)
 
 def is_mlx_available():

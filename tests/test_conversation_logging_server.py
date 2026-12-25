@@ -124,6 +124,8 @@ class TestConversationLoggingWithServer(unittest.TestCase):
         if self.temp_log_dir:
             self.log_dir = self.temp_log_dir
         elif os.getenv("OPTILLM_CONVERSATION_LOG_DIR"):
+            # The path is set by whoever runs the tests
+            # frame: ignore[path_traversal]
             self.log_dir = Path(os.getenv("OPTILLM_CONVERSATION_LOG_DIR"))
         else:
             self.log_dir = Path.home() / ".optillm" / "conversations"
