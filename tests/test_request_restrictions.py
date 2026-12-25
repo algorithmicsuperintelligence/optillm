@@ -4,6 +4,7 @@ Tests for what a request may and may not control:
 
 - code-executing approaches (executecode, coc, z3) stay off on every route
   unless the operator enables them
+- code shipped in a Hugging Face model runs only if the operator chose the model
 - provider endpoints and credentials cannot be set from a request
 - credentials and prompts are not written to the logs
 
@@ -11,6 +12,7 @@ All tests are offline; provider clients are stubs or a local listener.
 """
 
 import http.server
+import json
 import logging
 import os
 import sys
@@ -23,7 +25,7 @@ import pytest
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from optillm import load_plugins, plugin_approaches, server
-from optillm.code_execution import CODE_EXECUTION_SLUGS, CodeExecutionDisabledError
+from optillm.code_execution import CODE_EXECUTION_SLUGS, CodeExecutionDisabledError, trusts_model_code
 from optillm.litellm_wrapper import LiteLLMWrapper
 from optillm.plugins import coc_plugin, executecode_plugin, proxy_plugin
 from optillm.plugins.proxy.approach_handler import ApproachHandler
@@ -174,6 +176,73 @@ def test_startup_approach_must_be_enabled(monkeypatch, argv, accepted):
     else:
         with pytest.raises(SystemExit):
             server.parse_args()
+
+
+# --- Custom code in local models --------------------------------------------
+
+@pytest.fixture
+def model_with_code(tmp_path, monkeypatch):
+    """A local model whose Python leaves a marker file if it is ever run."""
+    pytest.importorskip('torch')
+    from transformers import dynamic_module_utils
+    monkeypatch.setattr(dynamic_module_utils, 'HF_MODULES_CACHE', str(tmp_path / 'modules'))
+    monkeypatch.syspath_prepend(str(tmp_path / 'modules'))
+    monkeypatch.delenv('OPTILLM_TRUST_REMOTE_CODE_MODELS', raising=False)
+    monkeypatch.setitem(server.server_config, 'trust_remote_code_models', '')
+    monkeypatch.setitem(server.server_config, 'model', 'gpt-4o-mini')
+
+    marker = tmp_path / 'code_ran'
+    model = tmp_path / 'custom_model'
+    model.mkdir()
+    (model / 'config.json').write_text(json.dumps({
+        'model_type': 'custom', 'auto_map': {'AutoConfig': 'custom.Config', 'AutoModelForCausalLM': 'custom.Model'}}))
+    (model / 'custom.py').write_text(
+        'from transformers import PretrainedConfig\n'
+        f'open({str(marker)!r}, "w").close()\n'
+        'class Config(PretrainedConfig):\n    model_type = "custom"\n')
+    return str(model), marker
+
+
+def ask_local_model(model):
+    from optillm.inference import create_inference_client
+    with patch.object(server, 'get_config', return_value=(create_inference_client(), 'optillm')):
+        return server.app.test_client().post(CHAT, json={
+            'model': model, 'optillm_approach': 'none', 'messages': [{'role': 'user', 'content': 'Hi'}]})
+
+
+def test_code_in_a_requested_model_does_not_run(model_with_code):
+    model, marker = model_with_code
+    response = ask_local_model(model)
+    assert response.status_code == 403, response.get_json()
+    assert '--trust-remote-code-models' in response.get_json()['error']
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize('setting', ['model', 'trust_remote_code_models'])
+def test_code_in_an_operator_chosen_model_runs(model_with_code, monkeypatch, setting):
+    model, marker = model_with_code
+    monkeypatch.setitem(server.server_config, setting, model)
+    ask_local_model(model)  # fails later: the model has no weights
+    assert marker.exists()
+
+
+def test_mlx_model_with_code_is_refused(model_with_code):
+    from optillm import inference
+    model, _ = model_with_code
+    with open(os.path.join(model, 'config.json'), 'w') as config:
+        json.dump({'model_file': 'custom.py'}, config)
+    pipeline = SimpleNamespace(cache_manager=SimpleNamespace(get_or_load_model=lambda key, load: load()))
+    with patch.object(inference, 'mlx_load', create=True) as mlx_load:
+        with pytest.raises(CodeExecutionDisabledError):
+            inference.MLXInferencePipeline._load_mlx_model(pipeline, model)
+        mlx_load.assert_not_called()
+
+
+def test_trusted_models_are_matched_exactly(monkeypatch):
+    monkeypatch.setitem(server.server_config, 'model', 'org/main+org/lora')
+    monkeypatch.setitem(server.server_config, 'trust_remote_code_models', 'org/a, org/b')
+    assert all(trusts_model_code(model) for model in ('org/main', 'org/a', 'org/b'))
+    assert not any(trusts_model_code(model) for model in ('org/lora', 'org/a-evil', 'org', ''))
 
 
 # --- Provider endpoints and credentials -------------------------------------

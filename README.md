@@ -438,6 +438,8 @@ optillm --enable-unsafe-plugins=executecode,coc,z3
 # or: export OPTILLM_ENABLE_UNSAFE_PLUGINS=executecode,coc,z3
 ```
 
+**Custom code in local models.** Some Hugging Face models ship Python that runs when they load. With local inference, optillm only allows this for the model given with `--model`. List any others that clients may request with `--trust-remote-code-models=org/model,...` (or `OPTILLM_TRUST_REMOTE_CODE_MODELS`).
+
 **Provider endpoints and credentials.** These can only be set on the server. Requests that include fields such as `api_base` or `api_key` are rejected.
 
 **URL fetching.** The `readurls` plugin blocks requests to non-public destinations (private, loopback, link-local, and reserved addresses such as the cloud metadata IP `169.254.169.254`) to prevent SSRF. Every redirect hop is re-validated and unresolvable hosts are rejected. Only opt out on trusted networks that need internal URL fetching:

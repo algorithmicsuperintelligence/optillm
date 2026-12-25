@@ -28,7 +28,7 @@ from optillm.rto import round_trip_optimization
 from optillm.self_consistency import advanced_self_consistency_approach
 from optillm.pvg import inference_time_pv_game
 from optillm.z3_solver import Z3SymPySolverSystem
-from optillm.code_execution import CODE_EXECUTION_SLUGS, disabled_message, is_disabled, parse_slugs
+from optillm.code_execution import CODE_EXECUTION_SLUGS, CodeExecutionDisabledError, disabled_message, is_disabled, parse_slugs
 from optillm.rstar import RStar
 from optillm.cot_reflection import cot_reflection
 from optillm.plansearch import plansearch
@@ -204,6 +204,7 @@ server_config = {
     'ssl_cert_path': '',
     'readurls_allow_internal': False,
     'enable_unsafe_plugins': '',
+    'trust_remote_code_models': '',
     'max_retries': 2,
     'max_concurrent_calls': 0,
 }
@@ -1073,7 +1074,7 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
         logger.error(f"Error processing request{request_id_str}: {str(e)}")
         if logger.getEffectiveLevel() == logging.DEBUG:
             logger.exception("Debug request exception")
-        raise CompletionError(str(e))
+        raise CompletionError(str(e), 403 if isinstance(e, CodeExecutionDisabledError) else 500)
 
     return CompletionOutcome(response, completion_tokens, model, None, request_id,
                              _count_prompt_tokens(client, system_prompt, initial_query))
@@ -1388,6 +1389,7 @@ def parse_args():
         ("--conversation-log-dir", "OPTILLM_CONVERSATION_LOG_DIR", str, str(Path.home() / ".optillm" / "conversations"), "Directory to save conversation logs"),
         ("--readurls-allow-internal", "OPTILLM_READURLS_ALLOW_INTERNAL", bool, False, "Allow the readurls plugin to fetch non-public/internal URLs (disables SSRF protection)"),
         ("--enable-unsafe-plugins", "OPTILLM_ENABLE_UNSAFE_PLUGINS", str, "", "Comma-separated slugs of code-executing approaches and plugins to enable (executecode, coc, z3); these are disabled by default"),
+        ("--trust-remote-code-models", "OPTILLM_TRUST_REMOTE_CODE_MODELS", str, "", "Comma-separated local models, besides --model, that may run the custom code they ship"),
     ]
 
     for arg, env, type_, default, help_text, *extra in args_env:
