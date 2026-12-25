@@ -1,7 +1,7 @@
 # OptiLLM
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/algorithmicsuperintelligence/optillm/main/optillm-logo.png" alt="OptiLLM Logo" width="400" />
+  <img src="https://raw.githubusercontent.com/algorithmicsuperintelligence/optillm/main/optillm-logo.png" alt="OptiLLM: optimizing inference proxy for LLMs" width="400" />
 </p>
 
 <p align="center">
@@ -15,14 +15,15 @@
 </p>
 
 <p align="center">
-  <a href="https://huggingface.co/spaces/codelion/optillm">HuggingFace Space</a> |
+  <a href="https://huggingface.co/spaces/algorithmicsuperintelligence/OptiLLM">HuggingFace Space</a> |
   <a href="https://colab.research.google.com/drive/1SpuUb8d9xAoTh32M-9wJsB50AOH54EaH?usp=sharing">Colab Demo</a> |
-  <a href="https://github.com/algorithmicsuperintelligence/optillm/discussions">Discussions</a>
+  <a href="https://github.com/algorithmicsuperintelligence/optillm/discussions">Discussions</a> |
+  <a href="#citation">Cite</a>
 </p>
 
 **OptiLLM** is an OpenAI API-compatible optimizing inference proxy that implements 20+ state-of-the-art techniques to dramatically improve LLM accuracy and performance on reasoning tasks, without requiring any model training or fine-tuning.
 
-It is possible to beat the frontier models using these techniques across diverse tasks by doing additional compute at inference time. A good example of how to combine such techniques is the [CePO approach](optillm/cepo) from Cerebras.
+It is possible to beat the frontier models using these techniques across diverse tasks by doing additional compute at inference time. A good example of how to combine such techniques is the [CePO approach](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/cepo) from Cerebras.
 
 ## Key features
 
@@ -65,10 +66,26 @@ response = client.chat.completions.create(
 | CePO | Llama 3.3 70B | +18.6 points | Math-L5 (51.0 to 69.6) |
 | LongCePO | Llama 3.3 70B | +13.6 points | InfiniteBench (58.0 to 71.6) |
 | AutoThink | DeepSeek-R1-1.5B | +9.34 points | GPQA-Diamond (21.72 to 31.06) |
-| PlanSearch | GPT-4o-mini | +20% pass@5 | LiveCodeBench |
+| PlanSearch | GPT-4o-mini | +17% pass@5 | LiveCodeBench (50.61 to 59.31) |
 | MOA | GPT-4o-mini | Matches GPT-4 | Arena-Hard-Auto |
 
 See [benchmark results](#benchmark-results) for the full tables.
+
+## Which technique should I use?
+
+Techniques trade extra model calls for accuracy, so start small and move up only if you need to.
+
+| If you want | Start with | Model responses per request |
+|-------------|------------|-----------------------------|
+| A quick try at almost no extra cost | `re2` or `cot_reflection` | 1 |
+| Better code generation | `plansearch` | 4 |
+| Better answers to general questions | `moa` | 5 |
+| Math or multiple choice with one final answer | `majority_voting` | 8 |
+| The best accuracy on hard problems, when latency and cost matter less | `cepo` or `mars` | Dozens, 100+ for `mars` |
+| Documents longer than the context window | `longcepo` or `memory` | Grows with document length |
+| OptiLLM to choose for you | `router` | Depends on the technique chosen |
+
+Counts are approximate, for default settings. Many calls run one after another, so expect higher latency too.
 
 ## Installation
 
@@ -249,14 +266,14 @@ python3 optillm.py --base-url http://localhost:8080/v1
 
 ## Use as an LLM gateway
 
-The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing, failover, and health checks across any OpenAI-compatible providers, with no gateway fees. It can also apply any of the techniques below to the requests it routes, combining routing and optimization in one service. See [Using OptiLLM as an LLM gateway](docs/llm-gateway.md) for setup.
+The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing, failover, and health checks across any OpenAI-compatible providers, with no gateway fees. It can also apply any of the techniques below to the requests it routes, combining routing and optimization in one service. See [Using OptiLLM as an LLM gateway](https://github.com/algorithmicsuperintelligence/optillm/blob/main/docs/llm-gateway.md) for setup.
 
 ## Techniques
 
 | Approach | Slug | Description |
 |----------|------|-------------|
-| [MARS (Multi-Agent Reasoning System)](optillm/mars) | `mars` | Multi-agent reasoning with diverse temperature exploration, cross-verification, and iterative improvement |
-| [Cerebras Planning and Optimization](optillm/cepo) | `cepo` | Combines Best of N, Chain-of-Thought, Self-Reflection, Self-Improvement, and various prompting techniques |
+| [MARS (Multi-Agent Reasoning System)](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/mars) | `mars` | Multi-agent reasoning with diverse temperature exploration, cross-verification, and iterative improvement |
+| [Cerebras Planning and Optimization](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/cepo) | `cepo` | Combines Best of N, Chain-of-Thought, Self-Reflection, Self-Improvement, and various prompting techniques |
 | CoT with Reflection | `cot_reflection` | Chain-of-thought reasoning with `<thinking>`, `<reflection>` and `<output>` sections |
 | PlanSearch | `plansearch` | Search over candidate plans for solving a problem in natural language |
 | ReRead | `re2` | Improves reasoning by processing queries twice |
@@ -269,20 +286,20 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | Mixture of Agents | `moa` | Combines responses from multiple critiques |
 | Monte Carlo Tree Search | `mcts` | Uses MCTS for decision-making in chat responses |
 | PV Game | `pvg` | Applies a prover-verifier game at inference time |
-| [Deep Confidence](optillm/deepconf) | Local only | Confidence-guided reasoning with multiple intensity levels |
+| [Deep Confidence](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/deepconf) | Local only | Confidence-guided reasoning with multiple intensity levels |
 | CoT Decoding | Local only | Chain-of-thought decoding to elicit reasoning without explicit prompting |
 | Entropy Decoding | Local only | Adaptive sampling based on the uncertainty of tokens during generation |
 | Thinkdeeper | Local only | The `reasoning_effort` parameter for reasoning models like DeepSeek R1 |
-| [AutoThink](optillm/autothink) | Local only | Combines query complexity classification with steering vectors |
+| [AutoThink](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/autothink) | Local only | Combines query complexity classification with steering vectors |
 
 ## Plugins
 
 | Plugin | Slug | Description |
 |--------|------|-------------|
-| [System Prompt Learning](optillm/plugins/spl) | `spl` | Implements what [Andrej Karpathy called the third paradigm](https://x.com/karpathy/status/1921368644069765486) for LLM learning, letting the model acquire problem-solving knowledge and strategies |
-| [Deep Think](optillm/plugins/deepthink) | `deepthink` | A Gemini-like Deep Think approach using inference-time scaling for reasoning LLMs |
-| [Long-Context Cerebras Planning and Optimization](optillm/plugins/longcepo) | `longcepo` | Combines planning and divide-and-conquer processing of long documents |
-| Majority Voting | `majority_voting` | Generates k candidate solutions and selects the most frequent answer (default k=6) |
+| [System Prompt Learning](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/spl) | `spl` | Implements what [Andrej Karpathy called the third paradigm](https://x.com/karpathy/status/1921368644069765486) for LLM learning, letting the model acquire problem-solving knowledge and strategies |
+| [Deep Think](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/deepthink) | `deepthink` | A Gemini-like Deep Think approach using inference-time scaling for reasoning LLMs |
+| [Long-Context Cerebras Planning and Optimization](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/longcepo) | `longcepo` | Combines planning and divide-and-conquer processing of long documents |
+| Majority Voting | `majority_voting` | Generates k candidate solutions and selects the most frequent answer (default k=8) |
 | [MCP Client](#mcp-plugin) | `mcp` | Model Context Protocol client for using any LLM with any MCP server |
 | Router | `router` | Uses the [optillm-modernbert-large](https://huggingface.co/codelion/optillm-modernbert-large) model to route requests to approaches based on the prompt |
 | Chain-of-Code | `coc` | Combines CoT with code execution and LLM-based code simulation |
@@ -294,9 +311,9 @@ The `proxy` plugin turns OptiLLM into a self-hosted gateway with load balancing,
 | JSON | `json` | Structured outputs using the outlines library; supports pydantic types and JSON schema |
 | GenSelect | `genselect` | Generates multiple candidates and selects the best based on quality criteria |
 | Web Search | `web_search` | Performs Google searches using Chrome automation (Selenium) |
-| [Deep Research](optillm/plugins/deep_research) | `deep_research` | Test-Time Diffusion Deep Researcher (TTD-DR) for research reports using iterative refinement |
-| [Proxy](optillm/plugins/proxy) | `proxy` | Load balancing and failover across LLM providers with health monitoring and round-robin routing |
-| [Streaming Hints](optillm/plugins/streaming_hints) | `streaming_hints` | Watches reasoning as it is generated and injects relevant hints from a memory bank at moments of uncertainty |
+| [Deep Research](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/deep_research) | `deep_research` | Test-Time Diffusion Deep Researcher (TTD-DR) for research reports using iterative refinement |
+| [Proxy](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/proxy) | `proxy` | Load balancing and failover across LLM providers with health monitoring and round-robin routing |
+| [Streaming Hints](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/streaming_hints) | `streaming_hints` | Watches reasoning as it is generated and injects relevant hints from a memory bank at moments of uncertainty |
 
 ### MCP plugin
 
@@ -418,7 +435,7 @@ optillm --readurls-allow-internal
 
 The guard validates DNS resolution before each request, but the HTTP client resolves the host again when it connects, so a domain under attacker control could rebind to an internal address between the two lookups. For high-security deployments, also restrict the network egress of the optillm process with a firewall or service-mesh policy.
 
-**SSL verification.** Use a custom CA bundle for self-signed certificates or corporate proxies. Disabling verification is insecure and intended for development only. See [SSL_CONFIGURATION.md](SSL_CONFIGURATION.md) for details.
+**SSL verification.** Use a custom CA bundle for self-signed certificates or corporate proxies. Disabling verification is insecure and intended for development only. See [SSL_CONFIGURATION.md](https://github.com/algorithmicsuperintelligence/optillm/blob/main/SSL_CONFIGURATION.md) for details.
 
 ```bash
 optillm --ssl-cert-path /path/to/ca-bundle.crt  # or: export OPTILLM_SSL_CERT_PATH=...
@@ -565,44 +582,46 @@ python tests/test.py --single-test "Simple Math Problem"
 pytest tests/test_plugins.py -v
 ```
 
-Tests run on pull requests through GitHub Actions. See [tests/README.md](tests/README.md) for the test structure and how to write new tests.
+Tests run on pull requests through GitHub Actions. See [tests/README.md](https://github.com/algorithmicsuperintelligence/optillm/blob/main/tests/README.md) for the test structure and how to write new tests.
 
 ## Contributing
 
-- Report bugs by [opening an issue](https://github.com/algorithmicsuperintelligence/optillm/issues/new).
+Contributions are welcome. See the [contributing guide](https://github.com/algorithmicsuperintelligence/optillm/blob/main/CONTRIBUTING.md) for setup and how to add a technique or plugin, or pick up a [good first issue](https://github.com/algorithmicsuperintelligence/optillm/labels/good%20first%20issue).
+
+- Report bugs by [opening an issue](https://github.com/algorithmicsuperintelligence/optillm/issues/new/choose).
 - Share ideas by [starting a discussion](https://github.com/algorithmicsuperintelligence/optillm/discussions).
-- Look for a place to start in the [good first issues](https://github.com/algorithmicsuperintelligence/optillm/labels/good%20first%20issue).
+- Report security vulnerabilities [privately](https://github.com/algorithmicsuperintelligence/optillm/blob/main/SECURITY.md).
 
 ## References
 
 - [Eliciting Fine-Tuned Transformer Capabilities via Inference-Time Techniques](https://arxiv.org/abs/2506.08060)
-- [AutoThink: efficient inference for reasoning LLMs](https://dx.doi.org/10.2139/ssrn.5253327) - [Implementation](optillm/autothink)
-- [Deep Think with Confidence: Confidence-guided reasoning and inference-time scaling](https://arxiv.org/abs/2508.15260) - [Implementation](optillm/deepconf)
-- [Self-Discover: Large Language Models Self-Compose Reasoning Structures](https://arxiv.org/abs/2402.03620) - [Implementation](optillm/plugins/deepthink)
-- [CePO: Empowering Llama with Reasoning using Test-Time Compute](https://cerebras.ai/blog/cepo) - [Implementation](optillm/cepo)
-- [LongCePO: Empowering LLMs to efficiently leverage infinite context](https://cerebras.ai/blog/longcepo) - [Implementation](optillm/plugins/longcepo)
-- [Chain of Code: Reasoning with a Language Model-Augmented Code Emulator](https://arxiv.org/abs/2312.04474) - [Inspired the implementation of coc plugin](optillm/plugins/coc_plugin.py)
-- [Entropy Based Sampling and Parallel CoT Decoding](https://github.com/xjdr-alt/entropix) - [Implementation](optillm/entropy_decoding.py)
-- [Fact, Fetch, and Reason: A Unified Evaluation of Retrieval-Augmented Generation](https://arxiv.org/abs/2409.12941) - [Evaluation script](scripts/eval_frames_benchmark.py)
-- [Writing in the Margins: Better Inference Pattern for Long Context Retrieval](https://www.arxiv.org/abs/2408.14906) - [Inspired the implementation of the memory plugin](optillm/plugins/memory_plugin.py)
-- [Chain-of-Thought Reasoning Without Prompting](https://arxiv.org/abs/2402.10200) - [Implementation](optillm/cot_decoding.py)
-- [Re-Reading Improves Reasoning in Large Language Models](https://arxiv.org/abs/2309.06275) - [Implementation](optillm/reread.py)
-- [In-Context Principle Learning from Mistakes](https://arxiv.org/abs/2402.05403) - [Implementation](optillm/leap.py)
-- [Planning In Natural Language Improves LLM Search For Code Generation](https://arxiv.org/abs/2409.03733) - [Implementation](optillm/plansearch.py)
-- [Self-Consistency Improves Chain of Thought Reasoning in Language Models](https://arxiv.org/abs/2203.11171) - [Implementation](optillm/self_consistency.py)
-- [Mutual Reasoning Makes Smaller LLMs Stronger Problem-Solvers](https://arxiv.org/abs/2408.06195) - [Implementation](optillm/rstar.py)
-- [Mixture-of-Agents Enhances Large Language Model Capabilities](https://arxiv.org/abs/2406.04692) - [Inspired the implementation of moa](optillm/moa.py)
-- [Prover-Verifier Games improve legibility of LLM outputs](https://arxiv.org/abs/2407.13692) - [Implementation](optillm/pvg.py)
-- [Monte Carlo Tree Search Boosts Reasoning via Iterative Preference Learning](https://arxiv.org/abs/2405.00451) - [Inspired the implementation of mcts](optillm/mcts.py)
-- [Unsupervised Evaluation of Code LLMs with Round-Trip Correctness](https://arxiv.org/abs/2402.08699) - [Inspired the implementation of rto](optillm/rto.py)
-- [Patched MOA: optimizing inference for diverse software development tasks](https://arxiv.org/abs/2407.18521) - [Implementation](optillm/moa.py)
-- [Patched RTC: evaluating LLMs for diverse software development tasks](https://arxiv.org/abs/2407.16557) - [Implementation](optillm/rto.py)
-- [AIMO-2 Winning Solution: Building State-of-the-Art Mathematical Reasoning Models with OpenMathReasoning dataset](https://arxiv.org/abs/2504.16891) - [Implementation](optillm/plugins/genselect_plugin.py)
-- [Test-Time Diffusion Deep Researcher (TTD-DR): Think More, Research More, Answer Better!](https://arxiv.org/abs/2507.16075v1) - [Implementation](optillm/plugins/deep_research)
+- [AutoThink: efficient inference for reasoning LLMs](https://dx.doi.org/10.2139/ssrn.5253327) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/autothink)
+- [Deep Think with Confidence: Confidence-guided reasoning and inference-time scaling](https://arxiv.org/abs/2508.15260) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/deepconf)
+- [Self-Discover: Large Language Models Self-Compose Reasoning Structures](https://arxiv.org/abs/2402.03620) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/deepthink)
+- [CePO: Empowering Llama with Reasoning using Test-Time Compute](https://cerebras.ai/blog/cepo) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/cepo)
+- [LongCePO: Empowering LLMs to efficiently leverage infinite context](https://cerebras.ai/blog/longcepo) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/longcepo)
+- [Chain of Code: Reasoning with a Language Model-Augmented Code Emulator](https://arxiv.org/abs/2312.04474) - [Inspired the implementation of coc plugin](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/plugins/coc_plugin.py)
+- [Entropy Based Sampling and Parallel CoT Decoding](https://github.com/xjdr-alt/entropix) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/entropy_decoding.py)
+- [Fact, Fetch, and Reason: A Unified Evaluation of Retrieval-Augmented Generation](https://arxiv.org/abs/2409.12941) - [Evaluation script](https://github.com/algorithmicsuperintelligence/optillm/blob/main/scripts/eval_frames_benchmark.py)
+- [Writing in the Margins: Better Inference Pattern for Long Context Retrieval](https://www.arxiv.org/abs/2408.14906) - [Inspired the implementation of the memory plugin](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/plugins/memory_plugin.py)
+- [Chain-of-Thought Reasoning Without Prompting](https://arxiv.org/abs/2402.10200) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/cot_decoding.py)
+- [Re-Reading Improves Reasoning in Large Language Models](https://arxiv.org/abs/2309.06275) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/reread.py)
+- [In-Context Principle Learning from Mistakes](https://arxiv.org/abs/2402.05403) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/leap.py)
+- [Planning In Natural Language Improves LLM Search For Code Generation](https://arxiv.org/abs/2409.03733) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/plansearch.py)
+- [Self-Consistency Improves Chain of Thought Reasoning in Language Models](https://arxiv.org/abs/2203.11171) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/self_consistency.py)
+- [Mutual Reasoning Makes Smaller LLMs Stronger Problem-Solvers](https://arxiv.org/abs/2408.06195) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/rstar.py)
+- [Mixture-of-Agents Enhances Large Language Model Capabilities](https://arxiv.org/abs/2406.04692) - [Inspired the implementation of moa](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/moa.py)
+- [Prover-Verifier Games improve legibility of LLM outputs](https://arxiv.org/abs/2407.13692) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/pvg.py)
+- [Monte Carlo Tree Search Boosts Reasoning via Iterative Preference Learning](https://arxiv.org/abs/2405.00451) - [Inspired the implementation of mcts](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/mcts.py)
+- [Unsupervised Evaluation of Code LLMs with Round-Trip Correctness](https://arxiv.org/abs/2402.08699) - [Inspired the implementation of rto](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/rto.py)
+- [Patched MOA: optimizing inference for diverse software development tasks](https://arxiv.org/abs/2407.18521) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/moa.py)
+- [Patched RTC: evaluating LLMs for diverse software development tasks](https://arxiv.org/abs/2407.16557) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/rto.py)
+- [AIMO-2 Winning Solution: Building State-of-the-Art Mathematical Reasoning Models with OpenMathReasoning dataset](https://arxiv.org/abs/2504.16891) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/blob/main/optillm/plugins/genselect_plugin.py)
+- [Test-Time Diffusion Deep Researcher (TTD-DR): Think More, Research More, Answer Better!](https://arxiv.org/abs/2507.16075v1) - [Implementation](https://github.com/algorithmicsuperintelligence/optillm/tree/main/optillm/plugins/deep_research)
 
 ## Citation
 
-If you use this library in your research, please cite:
+If you use OptiLLM in your research, please cite the software:
 
 ```bibtex
 @software{optillm,
@@ -613,3 +632,14 @@ If you use this library in your research, please cite:
   url = {https://github.com/algorithmicsuperintelligence/optillm}
 }
 ```
+
+If your results rely on a specific technique, please also cite the work behind it:
+
+| Technique | Also cite |
+|-----------|-----------|
+| `moa` | [Patched MOA](https://arxiv.org/abs/2407.18521) and [Mixture-of-Agents](https://arxiv.org/abs/2406.04692) |
+| `rto` | [Patched RTC](https://arxiv.org/abs/2407.16557) and [Round-Trip Correctness](https://arxiv.org/abs/2402.08699) |
+| AutoThink | [AutoThink](https://dx.doi.org/10.2139/ssrn.5253327) |
+| `cepo` | [CePO](https://cerebras.ai/blog/cepo) |
+| `longcepo` | [LongCePO](https://cerebras.ai/blog/longcepo) |
+| Any other | The matching paper in [References](#references), if listed |

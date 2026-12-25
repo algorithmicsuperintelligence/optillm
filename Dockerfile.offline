@@ -32,7 +32,7 @@ RUN python -m spacy download en_core_web_lg
 FROM python:3.12-slim-bookworm
 
 # Add labels for the final image
-LABEL org.opencontainers.image.source="https://github.com/codelion/optillm"
+LABEL org.opencontainers.image.source="https://github.com/algorithmicsuperintelligence/optillm"
 LABEL org.opencontainers.image.description="OptiLLM offline image with pre-downloaded models for fully offline operation"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 

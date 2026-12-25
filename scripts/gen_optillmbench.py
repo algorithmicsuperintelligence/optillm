@@ -257,7 +257,7 @@ If you use this dataset in your research, please cite:
   author = {{Asankhaya Sharma}},
   year = {{2024}},
   publisher = {{GitHub}},
-  url = {{https://github.com/codelion/optillm}}
+  url = {{https://github.com/algorithmicsuperintelligence/optillm}}
 }}
 ```
 """

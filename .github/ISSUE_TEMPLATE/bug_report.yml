@@ -1,0 +1,41 @@
+name: Bug report
+description: Something is not working as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Include what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The command used to start OptiLLM and the request you sent. Remove any API keys.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Error output or traceback. Remove any API keys.
+      render: shell
+  - type: input
+    id: technique
+    attributes:
+      label: Technique or plugin
+      placeholder: moa
+  - type: input
+    id: model
+    attributes:
+      label: Model and provider
+      placeholder: gpt-4o-mini on OpenAI
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OptiLLM version, Python version, operating system, and install method (pip, Docker, source).
+    validations:
+      required: true

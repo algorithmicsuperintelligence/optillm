@@ -29,7 +29,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 FROM python:3.12-slim-bookworm
 
 # Add labels for the final image
-LABEL org.opencontainers.image.source="https://github.com/codelion/optillm"
+LABEL org.opencontainers.image.source="https://github.com/algorithmicsuperintelligence/optillm"
 LABEL org.opencontainers.image.description="OptiLLM full image with model serving and API routing capabilities"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 

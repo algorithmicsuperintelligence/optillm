@@ -4,7 +4,7 @@ DeepConf is a confidence-aware reasoning approach for large language models that
 
 ## Overview
 
-Based on the paper "Deep Think with Confidence" by Fu et al. (2024), DeepConf implements:
+Based on the paper "Deep Think with Confidence" by Fu et al. (2025), DeepConf implements:
 
 - **Token-level confidence scoring** using entropy and log-probability metrics
 - **Online mode with early termination** to save computational resources

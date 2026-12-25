@@ -33,7 +33,7 @@ python optillm.py \
   --base-url http://localhost:8001/v1 \
   --approach cepo \
   --port 8000 \
-  --cepo_config_file ./optillm/cepo/cepo_configs/cepo_qwen3.yaml
+  --cepo_config_file ./optillm/cepo/configs/cepo_config_qwen3.yaml
 ```
 
 ## CePO Current Status

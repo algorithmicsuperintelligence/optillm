@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use OptiLLM in your research, please cite it as below."
+type: software
+title: "OptiLLM: Optimizing inference proxy for LLMs"
+authors:
+  - family-names: Sharma
+    given-names: Asankhaya
+license: Apache-2.0
+repository-code: "https://github.com/algorithmicsuperintelligence/optillm"
+url: "https://github.com/algorithmicsuperintelligence/optillm"
+keywords:
+  - large language models
+  - inference-time compute
+  - test-time compute
+  - reasoning
+  - mixture of agents
+preferred-citation:
+  type: software
+  title: "OptiLLM: Optimizing inference proxy for LLMs"
+  authors:
+    - family-names: Sharma
+      given-names: Asankhaya
+  year: 2024
+  publisher:
+    name: GitHub
+  url: "https://github.com/algorithmicsuperintelligence/optillm"
