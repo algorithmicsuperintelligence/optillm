@@ -39,6 +39,7 @@ from optillm.mars import multi_agent_reasoning_system
 from optillm.batching import RequestBatcher, BatchingError
 from optillm.conversation_logger import ConversationLogger
 from optillm.provider_client import ProviderClient, set_max_concurrent_calls
+from optillm import anthropic_api
 import optillm.conversation_logger
 
 # Setup logging
@@ -803,13 +804,21 @@ def check_api_key():
         if request.path == "/health":
             return
 
-        auth_header = request.headers.get('Authorization')
-        if not auth_header or not auth_header.startswith('Bearer '):
-            return jsonify({"error": "Invalid Authorization header. Expected format: 'Authorization: Bearer YOUR_API_KEY'"}), 401
+        def unauthorized(message):
+            if request.path.startswith('/v1/messages'):
+                return jsonify(anthropic_api.error_body(message, 401)), 401
+            return jsonify({"error": message}), 401
 
-        client_key = auth_header.split('Bearer ', 1)[1].strip()
-        if not secrets.compare_digest(client_key, server_config['optillm_api_key']):
-            return jsonify({"error": "Invalid API key"}), 401
+        auth_header = request.headers.get('Authorization')
+        if auth_header and auth_header.startswith('Bearer '):
+            client_key = auth_header.split('Bearer ', 1)[1].strip()
+        elif request.path.startswith('/v1/messages') and request.headers.get('x-api-key'):
+            client_key = request.headers['x-api-key'].strip()
+        else:
+            return unauthorized("Invalid Authorization header. Expected format: 'Authorization: Bearer YOUR_API_KEY'")
+
+        if not secrets.compare_digest(client_key.encode(), server_config['optillm_api_key'].encode()):
+            return unauthorized("Invalid API key")
 
 class CompletionError(Exception):
     """Raised by the shared completion pipeline on processing failure.
@@ -1251,6 +1260,47 @@ def completions():
         if outcome.request_id:
             logger.info(f'Request {outcome.request_id}: Completed')
     return jsonify(response_data), 200
+
+@app.route('/v1/messages', methods=['POST'])
+def anthropic_messages():
+    """Anthropic Messages API, for clients such as Claude Code (issue #308)."""
+    logger.info('Received request to /v1/messages')
+    data = request.get_json(silent=True)
+    try:
+        chat_request = anthropic_api.to_chat_request(data)
+        if not isinstance(data.get('max_tokens'), int):
+            raise anthropic_api.InvalidRequestError('max_tokens is required')
+        # The client's Anthropic key is never forwarded: the provider and its
+        # credentials are configured on the server
+        outcome = _execute_completion(chat_request, chat_request['messages'], "")
+    except anthropic_api.InvalidRequestError as e:
+        return jsonify(anthropic_api.error_body(str(e), 400)), 400
+    except CompletionError as e:
+        return jsonify(anthropic_api.error_body(str(e), e.status_code)), e.status_code
+
+    response = outcome.response
+    if not isinstance(response, dict):
+        response = _normalize_response_texts(response)
+    message = anthropic_api.to_message(response, data['model'], {
+        'prompt_tokens': outcome.prompt_tokens, 'completion_tokens': outcome.completion_tokens})
+
+    # Passthrough responses are logged and finalized inside the pipeline
+    if conversation_logger and outcome.request_id and outcome.passthrough is None:
+        conversation_logger.log_final_response(outcome.request_id, message)
+        conversation_logger.finalize_conversation(outcome.request_id)
+
+    if data.get('stream'):
+        return Response(anthropic_api.stream_message(message), content_type='text/event-stream')
+    return jsonify(message), 200
+
+@app.route('/v1/messages/count_tokens', methods=['POST'])
+def anthropic_count_tokens():
+    """Estimate the input tokens of a Messages API request."""
+    try:
+        chat_request = anthropic_api.to_chat_request(request.get_json(silent=True))
+    except anthropic_api.InvalidRequestError as e:
+        return jsonify(anthropic_api.error_body(str(e), 400)), 400
+    return jsonify({'input_tokens': anthropic_api.estimate_tokens(chat_request)}), 200
 
 @app.route('/v1/models', methods=['GET'])
 def proxy_models():

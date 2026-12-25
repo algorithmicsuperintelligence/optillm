@@ -167,6 +167,16 @@ If the server is started with a specific `--approach`, set `model` to the model 
 - `&` runs techniques as a pipeline from left to right, using each response as the request to the next stage: `cot_reflection&moa`
 - `|` runs techniques in parallel and returns the responses as a list: `bon|moa|mcts`
 
+### Anthropic clients and Claude Code
+
+optillm also serves the Anthropic Messages API at `/v1/messages`, including tool use and streaming, on top of whichever provider you configured:
+
+```bash
+ANTHROPIC_BASE_URL=http://localhost:8000 ANTHROPIC_AUTH_TOKEN=your-optillm-key claude --model gpt-4o-mini
+```
+
+Agents need tools, so use a plain model name for them: optimization techniques answer in text and do not call client tools. The response is sent once it is complete, images are not supported, and `/v1/messages/count_tokens` returns an estimate.
+
 ### How requests flow
 
 ![Sequence diagram showing optillm in use](https://raw.githubusercontent.com/algorithmicsuperintelligence/optillm/main/optillm-sequence-diagram.png)
