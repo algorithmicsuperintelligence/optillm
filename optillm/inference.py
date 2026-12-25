@@ -1,3 +1,4 @@
+import functools
 import os
 import torch
 import logging
@@ -1798,6 +1799,25 @@ class ChatCompletion:
             }
         }
 
+_generation_locks: Dict[str, threading.RLock] = {}
+_generation_locks_guard = threading.Lock()
+
+def _one_generation_per_model(create):
+    """Run one generation at a time for each loaded model.
+
+    Requests share the loaded model, and with it the active LoRA adapter and any
+    cache the model keeps on its modules, so overlapping generations fail or mix.
+    """
+    @functools.wraps(create)
+    def wrapper(self, messages, model, *args, **kwargs):
+        # LoRA variants (base+adapter) share the base model
+        base_model = model.split('+')[0]
+        with _generation_locks_guard:
+            lock = _generation_locks.setdefault(base_model, threading.RLock())
+        with lock:
+            return create(self, messages, model, *args, **kwargs)
+    return wrapper
+
 class InferenceClient:
     """OpenAI SDK Compatible client for local inference with dynamic model support"""
     
@@ -1838,6 +1858,7 @@ class InferenceClient:
             def __init__(self, client: 'InferenceClient'):
                 self.client = client
 
+            @_one_generation_per_model
             def create(
                 self,
                 messages: List[Dict[str, str]],

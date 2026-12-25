@@ -8,7 +8,9 @@ import sys
 
 import pytest
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.dirname(TESTS_DIR))
+sys.path.append(TESTS_DIR)  # for test_utils
 
 # Need a running optillm server, a downloaded model or the network
 SERVER_TEST_FILES = {

@@ -205,6 +205,32 @@ def test_proxy_does_not_use_fallback_providers_needlessly():
 
 # Local inference
 
+def test_local_generations_do_not_overlap_on_one_model():
+    pytest.importorskip('torch')
+    from optillm.inference import _one_generation_per_model
+    active, peak, lock = {}, {}, threading.Lock()
+
+    @_one_generation_per_model
+    def create(self, messages, model):
+        base = model.split('+')[0]
+        with lock:
+            active[base] = active.get(base, 0) + 1
+            peak[base] = max(peak.get(base, 0), active[base])
+            peak['all'] = max(peak.get('all', 0), sum(active.values()))
+        time.sleep(0.05)
+        with lock:
+            active[base] -= 1
+
+    threads = [threading.Thread(target=create, args=(None, [], model))
+               for model in ('a', 'a+lora', 'a', 'b')]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    # One at a time per model; different models may still run together
+    assert peak['a'] == 1 and peak['all'] == 2
+
+
 def test_stop_sequences_are_checked_per_completion():
     torch = pytest.importorskip('torch')
     from optillm.inference import InferencePipeline
