@@ -98,6 +98,20 @@ class TestChatCompletionsPassthrough(unittest.TestCase):
         self.assertEqual(chunks[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"], "ls")
         self.assertEqual(chunks[1]["choices"][0]["finish_reason"], "tool_calls")
 
+    def test_streaming_keeps_legacy_function_call(self):
+        call = {"name": "weather", "arguments": '{"city":"Paris"}'}
+        self.upstream.chat.completions.create.return_value = {
+            "choices": [{"index": 0, "finish_reason": "function_call",
+                         "message": {"role": "assistant", "content": None, "function_call": call}}]}
+        with patch.object(server, "get_config", return_value=(self.upstream, "key")):
+            response = self.app.post("/v1/chat/completions", json={
+                "model": "local-model", "messages": [{"role": "user", "content": "Weather in Paris?"}],
+                "functions": [{"name": "weather", "parameters": {"type": "object"}}], "stream": True})
+
+        chunks = parse_sse(response.get_data(as_text=True))
+        self.assertEqual(chunks[0]["choices"][0]["delta"]["function_call"], call)
+        self.assertEqual(chunks[1]["choices"][0]["finish_reason"], "function_call")
+
 
 class TestProxyConfig(unittest.TestCase):
     def setUp(self):

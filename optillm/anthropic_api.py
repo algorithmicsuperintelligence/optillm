@@ -160,7 +160,10 @@ def to_message(response: Any, model: str, usage: Optional[Dict[str, Any]] = None
         message = choice.get('message') or {}
         if message.get('content'):
             content.append({'type': 'text', 'text': message['content']})
-        for call in message.get('tool_calls') or []:
+        calls = message.get('tool_calls') or []
+        if not calls and message.get('function_call'):
+            calls = [{'function': message['function_call']}]
+        for call in calls:
             function = call.get('function') or {}
             content.append({'type': 'tool_use', 'id': call.get('id') or f'toolu_{uuid.uuid4().hex}',
                             'name': function.get('name'), 'input': _tool_input(function.get('arguments'))})

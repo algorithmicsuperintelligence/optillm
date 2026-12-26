@@ -668,7 +668,7 @@ def generate_streaming_completion(completion, model, include_usage=False):
     for choice in completion.get('choices') or []:
         message = choice.get('message') or {}
         delta = {"role": message.get('role') or "assistant"}
-        for key in ('content', 'reasoning_content', 'refusal'):
+        for key in ('content', 'reasoning_content', 'refusal', 'function_call'):
             if message.get(key) is not None:
                 delta[key] = message[key]
         if message.get('tool_calls'):
