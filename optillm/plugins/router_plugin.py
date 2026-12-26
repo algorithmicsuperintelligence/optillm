@@ -90,7 +90,7 @@ def load_optillm_model():
 
 def preprocess_input(tokenizer, system_prompt, initial_query):
     combined_input = f"{system_prompt}\n\nUser: {initial_query}"
-    encoding = tokenizer.encode_plus(
+    encoding = tokenizer(
         combined_input,
         add_special_tokens=True,
         max_length=MAX_LENGTH,
