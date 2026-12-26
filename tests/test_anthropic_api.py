@@ -86,6 +86,16 @@ def test_tool_use_response():
     assert provider.calls[0]['tool_choice'] == 'required'
 
 
+def test_legacy_function_call_becomes_tool_use():
+    message = {'role': 'assistant', 'content': None, 'tool_calls': None,
+               'function_call': {'name': 'get_weather', 'arguments': '{"city":"Paris"}'}}
+    body = post(StubProvider(message, 'function_call'), {'tools': [WEATHER_TOOL]}).get_json()
+    assert body['stop_reason'] == 'tool_use'
+    block, = body['content']
+    assert block['type'] == 'tool_use' and block['id']
+    assert block['name'] == 'get_weather' and block['input'] == {'city': 'Paris'}
+
+
 def test_tool_result_conversation():
     converted = to_chat_request({'model': 'm', 'messages': [
         {'role': 'user', 'content': 'Weather?'},
