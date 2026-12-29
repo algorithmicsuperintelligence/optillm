@@ -688,7 +688,7 @@ def generate_streaming_completion(completion, model, include_usage=False):
     yield "data: [DONE]\n\n"
 
 def parse_conversation(messages):
-    system_prompt = ""
+    system_parts = []
     conversation = []
     optillm_approach = None
 
@@ -711,7 +711,9 @@ def parse_conversation(messages):
             continue
 
         if role == 'system':
-            system_prompt, optillm_approach = extract_optillm_approach(text_content)
+            text_content, system_approach = extract_optillm_approach(text_content)
+            optillm_approach = system_approach or optillm_approach
+            system_parts.append(text_content)
         elif role == 'user':
             if not optillm_approach:
                 text_content, optillm_approach = extract_optillm_approach(text_content)
@@ -719,6 +721,8 @@ def parse_conversation(messages):
         elif role == 'assistant':
             conversation.append(f"Assistant: {text_content}")
 
+    # Approaches take a single system prompt
+    system_prompt = "\n\n".join(part for part in system_parts if part)
     initial_query = "\n".join(conversation)
     return system_prompt, initial_query, optillm_approach
 
