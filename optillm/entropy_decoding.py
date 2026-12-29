@@ -28,6 +28,9 @@ def calculate_varentropy_logsoftmax(logits: torch.Tensor, axis: int = -1) -> Tup
 
 def calculate_attention_metrics(attention_weights: torch.Tensor) -> Dict[str, torch.Tensor]:
     attention_probs = attention_weights
+    # Keep the logarithm floor representable for float16 attention.
+    if attention_probs.dtype == torch.float16:
+        attention_probs = attention_probs.float()
     
     # Calculate entropy
     attn_entropy = -torch.sum(attention_probs * torch.log2(torch.clamp(attention_probs, 1e-10, 1.0)), dim=-1)

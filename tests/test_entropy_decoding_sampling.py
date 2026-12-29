@@ -1,8 +1,9 @@
-"""Offline regression tests for top-p and min-p filtering in entropy decoding."""
+"""Offline regression tests for entropy metrics and sampling filters."""
 
+import pytest
 import torch
 
-from optillm.entropy_decoding import _sample
+from optillm.entropy_decoding import _sample, calculate_attention_metrics
 
 
 def sampled_tokens(probs, num_samples=2000, **kwargs):
@@ -32,3 +33,22 @@ def test_min_p_removes_unlikely_tokens():
     tokens = sampled_tokens(probs, temperature=1.0, top_p=1.0, top_k=22, min_p=0.1)
 
     assert tokens == {0, 1}
+
+
+@pytest.mark.parametrize("weights", [
+    [[1.0, 0.0], [0.5, 0.5]],
+    [[0.0, 0.0], [0.0, 0.0]],
+    [[1.0, 2 ** -24], [0.5, 0.5]],
+    torch.softmax(torch.tensor([[1.0, 2.0], [3.0, 1.0]]), dim=-1).tolist(),
+])
+def test_fp16_attention_metrics_match_full_precision(weights):
+    attention = torch.tensor([[weights]], dtype=torch.float16)
+    original = attention.clone()
+
+    metrics = calculate_attention_metrics(attention)
+    reference = calculate_attention_metrics(attention.double())
+
+    for name, value in metrics.items():
+        assert torch.isfinite(value).all()
+        torch.testing.assert_close(value.double(), reference[name], rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(attention, original, rtol=0, atol=0)
