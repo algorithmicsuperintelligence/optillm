@@ -248,6 +248,28 @@ def test_requests_do_not_change_server_settings():
     assert json.dumps(server.server_config, sort_keys=True, default=str) == before
 
 
+@pytest.mark.parametrize('slug', OPTIMIZING)
+def test_usage_counts_only_the_current_request(slug):
+    """A second request must not report the completion tokens of the first one."""
+    for _ in range(2):
+        provider = StubProvider()
+        usage = post(provider, slug).get_json()['usage']
+        # StubProvider bills 3 completion tokens per call
+        assert usage['completion_tokens'] <= 3 * len(provider.calls)
+
+
+def test_concurrent_pvg_requests_report_their_own_usage():
+    provider = StubProvider()
+    with patch.object(server, 'get_config', return_value=(provider, 'key')):
+        def ask(_):
+            body = {'model': 'pvg-test-model', 'messages': [{'role': 'user', 'content': QUESTION}]}
+            return server.app.test_client().post(CHAT, json=body).get_json()['usage']['completion_tokens']
+        with ThreadPoolExecutor(8) as pool:
+            reported = list(pool.map(ask, range(16)))
+    # Every request makes the same calls, at 3 completion tokens each
+    assert set(reported) == {3 * len(provider.calls) // 16}
+
+
 def test_concurrent_requests_do_not_mix():
     def echo(kwargs):
         return re.search(r'token-\d+', str(kwargs['messages'])).group()
