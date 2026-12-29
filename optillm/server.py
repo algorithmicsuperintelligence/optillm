@@ -728,26 +728,24 @@ def parse_conversation(messages):
 
 def tagged_conversation_to_messages(response_text):
     """Convert a tagged conversation string or list of strings into a list of messages.
-    If the input doesn't contain User:/Assistant: tags, return it as is.
+    If the input doesn't begin with a User:/Assistant: tag, return it as is, so
+    that answers which merely mention those words are not cut.
 
     Args:
         response_text: Either a string containing "User:" and "Assistant:" tags,
                       or a list of such strings.
 
     Returns:
-        If input has tags: A list of message dictionaries.
-        If input has no tags: The original input.
+        If input begins with a tag: A list of message dictionaries.
+        Otherwise: The original input.
     """
-    def has_conversation_tags(text):
-        return "User:" in text or "Assistant:" in text
-
     def process_single_response(text):
-        if not has_conversation_tags(text):
+        if not text.strip().startswith(("User:", "Assistant:")):
             return text
 
         messages = []
-        # Split on "User:" or "Assistant:" while keeping the delimiter
-        parts = re.split(r'(?=(User:|Assistant:))', text.strip())
+        # Split on tags at the start of a line, keeping the delimiter
+        parts = re.split(r'(?m)(?=^(User:|Assistant:))', text.strip())
         # Remove empty strings
         parts = [p for p in parts if p.strip()]
 
