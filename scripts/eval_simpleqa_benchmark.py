@@ -125,6 +125,7 @@ class SimpleQAEvaluator:
         self.output_dir.mkdir(exist_ok=True)
         
         # Setup OptILLM client with extended timeout
+        # frame: ignore[CWE-798] placeholder key for the local optillm proxy
         self.optillm_client = OpenAI(
             api_key="optillm",
             base_url=base_url,
@@ -134,6 +135,7 @@ class SimpleQAEvaluator:
         
         # Setup grader client (use OptILLM for grading)
         try:
+            # frame: ignore[CWE-798] placeholder key for the local optillm proxy
             self.grader_client = OpenAI(
                 api_key="optillm",
                 base_url=base_url,
