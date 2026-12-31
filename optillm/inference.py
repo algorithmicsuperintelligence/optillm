@@ -1,4 +1,5 @@
 import functools
+import hashlib
 import json
 import os
 import torch
@@ -780,7 +781,7 @@ class MemoryEfficientAttention(nn.Module):
         return attn_output
 
 class PromptCache:
-    """Advanced caching system for frequent prompts and responses"""
+    """Exact-match cache for frequent prompts and responses"""
     
     def __init__(self, max_size: int = 1000):
         self.max_size = max_size
@@ -789,13 +790,23 @@ class PromptCache:
         
     @lru_cache(maxsize=128)
     def _compute_prompt_signature(self, prompt: str) -> str:
-        """Compute a signature for semantic similarity matching"""
-        # Simple but effective signature based on key content words
-        words = set(prompt.lower().split())
-        return " ".join(sorted(list(words)))
+        """Compute an exact-match signature for a prompt.
+
+        The signature must distinguish any two different prompts:
+        word order, repeated words and case all change meaning
+        ("transfer from A to B" vs "from B to A"), so hashing the
+        exact prompt text is the only safe key for serving a cached
+        response. The previous sorted word-set signature collided
+        such prompts and served one prompt's reply to another.
+        """
+        return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     
     def get_cached_response(self, prompt: str, temperature: float, top_p: float) -> Optional[str]:
-        """Get cached response with fuzzy matching"""
+        """Get the cached response for this exact prompt, if any.
+
+        The stored temperature/top_p must also be within 0.1 of
+        the requested values.
+        """
         signature = self._compute_prompt_signature(prompt)
         
         if signature in self.cache:
