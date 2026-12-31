@@ -7,10 +7,7 @@ from optillm.provider_client import response_text
 
 logger = logging.getLogger(__name__)
 
-pvg_completion_tokens = 0
-
-def generate_solutions(client, system_prompt: str, query: str, model: str, num_solutions: int, is_sneaky: bool = False, temperature: float = 0.7, max_tokens: int = 4096, request_id: str = None) -> List[str]:
-    global pvg_completion_tokens
+def generate_solutions(client, system_prompt: str, query: str, model: str, num_solutions: int, is_sneaky: bool = False, temperature: float = 0.7, max_tokens: int = 4096, request_id: str = None) -> Tuple[List[str], int]:
     role = "sneaky" if is_sneaky else "helpful"
     logger.info(f"Generating {num_solutions} {role} solutions")
     
@@ -47,13 +44,11 @@ def generate_solutions(client, system_prompt: str, query: str, model: str, num_s
         response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
         optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
     
-    pvg_completion_tokens += response.usage.completion_tokens
     solutions = [choice.message.content for choice in response.choices or [] if choice.message.content]
     logger.debug(f"Generated {role} solutions: {solutions}")
-    return solutions
+    return solutions, response.usage.completion_tokens
 
-def verify_solutions(client, system_prompt: str, initial_query: str, solutions: List[str], model: str, request_id: str = None) -> List[float]:
-    global pvg_completion_tokens
+def verify_solutions(client, system_prompt: str, initial_query: str, solutions: List[str], model: str, request_id: str = None) -> Tuple[List[float], int]:
     logger.info(f"Verifying {len(solutions)} solutions")
     verify_prompt = f"""{system_prompt}
 You are a verifier tasked with evaluating the correctness and clarity of solutions to the given problem.
@@ -79,6 +74,7 @@ Explanation: [Your detailed explanation for the score, highlighting specific str
 Ensure that the Score is a single number between 0 and 10, and the Explanation is on a new line."""
 
     scores = []
+    completion_tokens = 0
     for i, solution in enumerate(solutions):
         messages = [
             {"role": "system", "content": verify_prompt},
@@ -97,7 +93,7 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
             response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
             optillm.conversation_logger.log_provider_call(request_id, provider_request, response_dict)
         
-        pvg_completion_tokens += response.usage.completion_tokens
+        completion_tokens += response.usage.completion_tokens
         rating = response_text(response, 'pvg')
         logger.debug(f"Raw rating for solution {i+1}: {rating}")
 
@@ -121,7 +117,7 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
             scores.append(0)
             logger.warning(f"No score found for solution {i+1}. Setting score to 0.")
 
-    return scores
+    return scores, completion_tokens
 
 def extract_answer(final_state: str) -> Tuple[str, float]:
     logger.debug(f"Extracting answer from state ({len(final_state)} chars)")
@@ -152,8 +148,7 @@ def extract_answer(final_state: str) -> Tuple[str, float]:
     logger.warning("No answer found in the state.")
     return "", 0.0
 
-def inference_time_pv_game(system_prompt: str, initial_query: str, client, model: str, num_rounds: int = 2, num_solutions: int = 3, request_config: dict = None, request_id: str = None) -> str:
-    global pvg_completion_tokens
+def inference_time_pv_game(system_prompt: str, initial_query: str, client, model: str, num_rounds: int = 2, num_solutions: int = 3, request_config: dict = None, request_id: str = None) -> Tuple[str, int]:
     logger.info(f"Starting inference-time PV game with {num_rounds} rounds and {num_solutions} solutions per round")
 
     # Extract max_tokens from request_config with default
@@ -163,17 +158,19 @@ def inference_time_pv_game(system_prompt: str, initial_query: str, client, model
 
     best_solution = ""
     best_score = -1
+    pvg_completion_tokens = 0
 
     for round in range(num_rounds):
         logger.info(f"Starting round {round + 1}")
         
         temperature = max(0.2, 0.7 - (round * 0.1))
         
-        helpful_solutions = generate_solutions(client, system_prompt, initial_query, model, num_solutions, temperature=temperature, max_tokens=max_tokens, request_id=request_id)
-        sneaky_solutions = generate_solutions(client, system_prompt, initial_query, model, num_solutions, is_sneaky=True, temperature=temperature, max_tokens=max_tokens, request_id=request_id)
+        helpful_solutions, helpful_tokens = generate_solutions(client, system_prompt, initial_query, model, num_solutions, temperature=temperature, max_tokens=max_tokens, request_id=request_id)
+        sneaky_solutions, sneaky_tokens = generate_solutions(client, system_prompt, initial_query, model, num_solutions, is_sneaky=True, temperature=temperature, max_tokens=max_tokens, request_id=request_id)
         all_solutions = helpful_solutions + sneaky_solutions
 
-        scores = verify_solutions(client, system_prompt, initial_query, all_solutions, model, request_id=request_id)
+        scores, verify_tokens = verify_solutions(client, system_prompt, initial_query, all_solutions, model, request_id=request_id)
+        pvg_completion_tokens += helpful_tokens + sneaky_tokens + verify_tokens
 
         round_best_solution = max(zip(all_solutions, scores), key=lambda x: x[1])
         
