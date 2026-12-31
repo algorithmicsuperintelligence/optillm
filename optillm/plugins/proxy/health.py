@@ -47,8 +47,11 @@ class HealthChecker:
         """Check health of a single provider"""
         try:
             # Simple health check - try to get models
-            # This creates a minimal request to verify the endpoint is responsive
-            response = provider.client.models.list()
+            # This creates a minimal request to verify the endpoint is responsive.
+            # The configured health_check.timeout bounds the request so one hung
+            # provider cannot stall the sequential check loop and delay recovery
+            # re-checks for the other providers.
+            response = provider.client.models.list(timeout=self.timeout)
             
             # Mark as healthy
             if not provider.is_healthy:
