@@ -19,13 +19,14 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(ROOT)
 
+import optillm
 from optillm import plugin_approaches, server
 from optillm.code_execution import CODE_EXECUTION_SLUGS
 
@@ -239,6 +240,55 @@ def test_pipeline_and_parallel():
 
 def test_n_returns_n_choices():
     assert len(post(StubProvider(), 're2', n=3).get_json()['choices']) == 3
+
+
+@pytest.fixture
+def batch_mode():
+    """Install the real batch worker without starting a listening server."""
+    args = ['optillm', '--batch-mode', '--batch-size', '1', '--batch-wait-ms', '10', '--optillm-api-key', '']
+    with (
+        patch.object(sys, 'argv', args), patch.object(server.app, 'run'),
+        patch.dict(server.server_config), patch.object(optillm, 'conversation_logger'),
+        patch.multiple(server, request_batcher=None, conversation_logger=None, cepo_config=None,
+                       logging_levels={}, load_plugins=DEFAULT, set_max_concurrent_calls=DEFAULT),
+    ):
+        server.main()
+        try:
+            yield
+        finally:
+            server.request_batcher.shutdown()
+
+
+def test_batched_passthrough_preserves_messages_and_choices(batch_mode):
+    provider = StubProvider('Assistant: original answer', finish_reason='length')
+    call = {'id': 'call_1', 'type': 'function', 'function': {'name': 'weather', 'arguments': '{}'}}
+    messages = [
+        {'role': 'user', 'content': 'Weather?'},
+        {'role': 'assistant', 'content': None, 'tool_calls': [call]},
+        {'role': 'tool', 'tool_call_id': 'call_1', 'content': 'Sunny'},
+    ]
+    response = post(provider, 'none', messages=messages, n=2)
+    assert response.status_code == 200, response.get_json()
+    assert [request['messages'] for request in provider.calls] == [messages]
+    body = response.get_json()
+    assert body['id'] == 'x'
+    assert [choice['message']['content'] for choice in body['choices']] == ['Assistant: original answer'] * 2
+    assert [choice['finish_reason'] for choice in body['choices']] == ['length', 'length']
+    assert body['usage'] == {'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8}
+
+
+def test_batched_passthrough_legacy_completions(batch_mode):
+    response = post(StubProvider('hello'), 'none', LEGACY)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()['choices'][0]['text'] == 'hello'
+    assert response.get_json()['usage']['total_tokens'] == 8
+
+
+def test_batched_passthrough_messages(batch_mode):
+    response = post(StubProvider('hello', finish_reason='length'), 'none', MESSAGES)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()['stop_reason'] == 'max_tokens'
+    assert response.get_json()['usage'] == {'input_tokens': 5, 'output_tokens': 3}
 
 
 def test_requests_do_not_change_server_settings():
