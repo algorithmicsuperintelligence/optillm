@@ -82,6 +82,7 @@ class ApproachHandler:
             'leap': ('optillm.leap', 'leap'),
             're2': ('optillm.reread', 're2_approach'),
             'cepo': ('optillm.cepo.cepo', 'cepo'),  # CEPO approach
+            'mars': ('optillm.mars', 'multi_agent_reasoning_system'),
         }
         
         for name, (module_path, func_name) in approach_modules.items():
