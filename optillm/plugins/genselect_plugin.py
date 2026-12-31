@@ -96,8 +96,13 @@ def parse_selection_response(response: str, num_candidates: int) -> Tuple[int, s
     """
     import re
     
-    # Look for "BEST CANDIDATE: X" pattern
-    match = re.search(r'BEST CANDIDATE:\s*(\d+)', response, re.IGNORECASE)
+    # A reasoning model may weigh other choices before its answer
+    response = re.sub(r'<think>.*?</think>', '', response, flags=re.DOTALL)
+    
+    # Look for "BEST CANDIDATE: X", which models often put in bold, brackets or a heading
+    match = re.search(
+        r'BEST CANDIDATE[*_]*\s*[:\n][\W_]*(?:candidate[\W_]*)?(\d+)', response, re.IGNORECASE
+    )
     if match:
         candidate_num = int(match.group(1))
         # Convert to 0-based index
@@ -106,7 +111,9 @@ def parse_selection_response(response: str, num_candidates: int) -> Tuple[int, s
         # Validate the selection
         if 0 <= selected_index < num_candidates:
             # Extract reasoning if available
-            reasoning_match = re.search(r'REASONING:\s*(.+)', response, re.IGNORECASE | re.DOTALL)
+            reasoning_match = re.search(
+                r'REASONING[*_]*\s*:[*_]*\s*(.+)', response[match.end():], re.IGNORECASE | re.DOTALL
+            )
             reasoning = reasoning_match.group(1).strip() if reasoning_match else "No explicit reasoning provided"
             
             logger.info(f"Selected candidate {candidate_num} based on comparison")
