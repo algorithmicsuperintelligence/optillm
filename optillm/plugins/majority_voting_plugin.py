@@ -44,6 +44,26 @@ def normalize_response(response: str) -> str:
     return response
 
 
+def extract_boxed_answer(response: str) -> Optional[str]:
+    """
+    Return the contents of the last \\boxed{...}, or None if there is none.
+    Counts braces, so nested ones such as \\boxed{\\frac{1}{2}} are kept whole.
+    """
+    start = response.rfind('\\boxed{')
+    if start == -1:
+        return None
+
+    depth = 0
+    for i in range(start + len('\\boxed'), len(response)):
+        if response[i] == '{':
+            depth += 1
+        elif response[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return response[start + len('\\boxed{'):i].strip() or None
+    return None
+
+
 def extract_final_answer(response: str) -> str:
     """
     Try to extract just the final answer from a response.
@@ -55,6 +75,11 @@ def extract_final_answer(response: str) -> str:
     # Remove thinking blocks
     response = re.sub(r'<think>.*?</think>', '', response, flags=re.DOTALL).strip()
     
+    # Math models are usually asked to put the final answer in \boxed{}
+    boxed = extract_boxed_answer(response)
+    if boxed:
+        return boxed
+
     # Look for common answer patterns
     patterns = [
         r'(?:final answer|answer):\s*(.+?)(?:\n|$)',
