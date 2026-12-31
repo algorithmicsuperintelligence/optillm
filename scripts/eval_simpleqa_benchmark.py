@@ -63,6 +63,24 @@ Response: {response}
 
 Grade (A/B/C):"""
 
+GRADES = {"A": "CORRECT", "B": "INCORRECT", "C": "NOT_ATTEMPTED"}
+
+# A grade starts the reply or follows a label, and is set off from the text after it, so the "A" in
+# "A response ..." is not a grade. Letters and words inside an explanation are not looked at.
+GRADE_PATTERN = re.compile(r"""
+    (?: \A | ^(?=[ABC]\)) | \b(?i:grade\s*:|the\ grade\ is\b) | ^(?i:answer\s*:) ) \W*  # start or label
+    ([ABC] | (?i:NOT[ _]ATTEMPTED|INCORRECT|CORRECT)) \b
+    (?: \W+ ((?i:NOT[ _]ATTEMPTED|INCORRECT)\b | CORRECT\b | [ABC](?=\W*$))  # "A) INCORRECT", "A/B"
+      | (?= \s*(?:$ | [^\w\s/] | (?i:because|the|this)\b)) )                  # "A.", "A - ...", "A because"
+    """, re.MULTILINE | re.VERBOSE)
+
+
+def parse_grade(text: str) -> str:
+    """Read the grade from a grader reply: NOT_GRADED if it gives none, or more than one."""
+    found = GRADE_PATTERN.findall(re.sub(r"[*`]", "", text))
+    grades = {GRADES.get(name, name.upper().replace(" ", "_")) for pair in found for name in pair if name}
+    return grades.pop() if len(grades) == 1 else "NOT_GRADED"
+
 
 def remove_thinking_blocks(text: str) -> str:
     """Remove <think>...</think> blocks from the response."""
@@ -107,6 +125,7 @@ class SimpleQAEvaluator:
         self.output_dir.mkdir(exist_ok=True)
         
         # Setup OptILLM client with extended timeout
+        # frame: ignore[CWE-798] placeholder key for the local optillm proxy
         self.optillm_client = OpenAI(
             api_key="optillm",
             base_url=base_url,
@@ -116,6 +135,7 @@ class SimpleQAEvaluator:
         
         # Setup grader client (use OptILLM for grading)
         try:
+            # frame: ignore[CWE-798] placeholder key for the local optillm proxy
             self.grader_client = OpenAI(
                 api_key="optillm",
                 base_url=base_url,
@@ -134,6 +154,7 @@ class SimpleQAEvaluator:
             "correct": 0,
             "incorrect": 0, 
             "not_attempted": 0,
+            "not_graded": 0,
             "errors": 0,
             "total_processed": 0
         }
@@ -308,19 +329,13 @@ class SimpleQAEvaluator:
             
             grade_text = grader_response.choices[0].message.content.strip()
             
-            # Strip <think> tags if present
-            grade_text = re.sub(r'<think>.*?</think>', '', grade_text, flags=re.DOTALL).strip()
+            # Strip thinking, including a block cut off before </think>
+            grade_text = remove_thinking_blocks(grade_text)
             
-            # Extract grade (A/B/C)
-            if grade_text.startswith('A'):
-                return "CORRECT"
-            elif grade_text.startswith('B'):
-                return "INCORRECT"
-            elif grade_text.startswith('C'):
-                return "NOT_ATTEMPTED"
-            else:
+            grade = parse_grade(grade_text)
+            if grade == "NOT_GRADED":
                 logger.warning(f"Unexpected grade format: {grade_text}")
-                return "NOT_GRADED"
+            return grade
                 
         except Exception as e:
             logger.error(f"Error grading response: {e}")
@@ -356,6 +371,8 @@ class SimpleQAEvaluator:
                 self.metrics["incorrect"] += 1
             elif grade == "NOT_ATTEMPTED":
                 self.metrics["not_attempted"] += 1
+            else:  # NOT_GRADED or ERROR_GRADING
+                self.metrics["not_graded"] += 1
         else:
             result['grade'] = "ERROR"
             self.metrics["errors"] += 1
@@ -379,9 +396,10 @@ class SimpleQAEvaluator:
         attempted = correct + incorrect
         correct_given_attempted = (correct / attempted) * 100 if attempted > 0 else 0
         
-        # F1 score calculation (treating correct as TP, incorrect as FP, not_attempted as FN)
+        # F1 score as in the SimpleQA paper (section 2.4): the harmonic mean of correct given
+        # attempted and overall correct. A wrong answer lowers both, so it counts in recall too.
         precision = correct / (correct + incorrect) if (correct + incorrect) > 0 else 0
-        recall = correct / (correct + not_attempted) if (correct + not_attempted) > 0 else 0
+        recall = correct / total
         f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
         
         return {
@@ -389,6 +407,7 @@ class SimpleQAEvaluator:
             "correct": correct,
             "incorrect": incorrect, 
             "not_attempted": not_attempted,
+            "not_graded": self.metrics["not_graded"],
             "errors": errors,
             "accuracy": accuracy,
             "correct_given_attempted": correct_given_attempted,
@@ -484,6 +503,7 @@ class SimpleQAEvaluator:
         logger.info(f"Correct: {final_metrics['correct']}")
         logger.info(f"Incorrect: {final_metrics['incorrect']}")
         logger.info(f"Not Attempted: {final_metrics['not_attempted']}")
+        logger.info(f"Not Graded: {final_metrics['not_graded']}")
         
         return final_metrics
 
@@ -578,6 +598,8 @@ def main():
         print(f"Incorrect: {metrics['incorrect']}")
         print(f"Not Attempted: {metrics['not_attempted']}")
         
+        if metrics['not_graded'] > 0:
+            print(f"Not Graded: {metrics['not_graded']} (counted as not correct)")
         if metrics['errors'] > 0:
             print(f"Errors: {metrics['errors']}")
         
