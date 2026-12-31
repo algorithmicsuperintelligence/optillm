@@ -7,6 +7,7 @@ import random
 from typing import Dict, List, Any, Optional
 import concurrent.futures
 import threading
+import httpx
 from openai import OpenAI, AzureOpenAI
 from optillm.plugins.proxy.routing import RouterFactory
 from optillm.plugins.proxy.health import HealthChecker
@@ -339,8 +340,15 @@ class ProxyClient:
                                 provider, mapped_model, request_kwargs['messages']
                             )
                         
-                        # Add timeout to client if supported
-                        request_kwargs['timeout'] = self.proxy_client.request_timeout
+                        # Bound each phase of the request: timeouts.connect caps
+                        # establishing the connection, timeouts.request caps the
+                        # remaining phases (read/write/pool), as documented.
+                        request_kwargs['timeout'] = httpx.Timeout(
+                            connect=self.proxy_client.connect_timeout,
+                            read=self.proxy_client.request_timeout,
+                            write=self.proxy_client.request_timeout,
+                            pool=self.proxy_client.request_timeout,
+                        )
                         
                         # Track timing
                         start_time = time.time()
