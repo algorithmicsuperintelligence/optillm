@@ -64,6 +64,7 @@ class RequestBatcher:
         # Separate queues for different models/approaches
         self.queues: Dict[str, queue.Queue] = {}
         self.batch_threads: Dict[str, threading.Thread] = {}
+        self._lock = threading.Lock()
         
         # Stats for monitoring
         self.stats = {
@@ -90,7 +91,7 @@ class RequestBatcher:
             String key for grouping compatible requests
         """
         model = request_data.get('model', 'default')
-        approach = request_data.get('optillm_approach', 'none')
+        approach = request_data.get('optillm_approach') or 'none'
         
         # Stream requests cannot be batched
         if request_data.get('stream', False):
@@ -126,58 +127,72 @@ class RequestBatcher:
         if streaming:
             raise BatchingError("Cannot batch streaming requests")
     
-    def _create_batch_processor(self, queue_key: str) -> None:
+    def _create_batch_processor(self, queue_key: str, queue_obj: Optional[queue.Queue] = None) -> None:
         """
         Create and start a batch processor thread for a specific queue
-        
+
         Args:
             queue_key: The key identifying the queue/model type
+            queue_obj: Queue instance bound to this worker
         """
+        target_queue = queue_obj if queue_obj is not None else self.queues.get(queue_key)
+
         def batch_processor():
             """Background thread that forms and processes batches"""
             if self.enable_logging:
                 logger.debug(f"Batch processor started for {queue_key}")
-            
+
             while not self._shutdown:
                 try:
                     batch = []
-                    queue_obj = self.queues[queue_key]
+                    if target_queue is None:
+                        break
                     deadline = time.time() + self.max_wait_seconds
-                    
+
                     # Collect requests until batch is full or timeout
                     while len(batch) < self.max_batch_size and time.time() < deadline:
                         timeout = max(0.001, deadline - time.time())  # Minimum 1ms timeout
                         try:
-                            request = queue_obj.get(timeout=timeout)
+                            request = target_queue.get(timeout=timeout)
                             batch.append(request)
-                            
+
                             if self.enable_logging and len(batch) == 1:
                                 logger.debug(f"Started batch formation for {queue_key}")
-                                
+
                         except queue.Empty:
                             break
-                    
+
                     if batch:
                         if self.enable_logging:
                             wait_time = time.time() - batch[0].timestamp
                             logger.info(f"Processing batch of {len(batch)} requests for {queue_key} "
                                        f"(waited {wait_time*1000:.1f}ms)")
-                        
+
                         # Update stats
-                        self.stats['total_batches'] += 1
-                        self.stats['total_requests'] += len(batch)
-                        self.stats['avg_batch_size'] = self.stats['total_requests'] / self.stats['total_batches']
-                        self.stats['total_wait_time'] += sum(time.time() - req.timestamp for req in batch)
-                        
+                        with self._lock:
+                            self.stats['total_batches'] += 1
+                            self.stats['total_requests'] += len(batch)
+                            self.stats['avg_batch_size'] = self.stats['total_requests'] / self.stats['total_batches']
+                            self.stats['total_wait_time'] += sum(time.time() - req.timestamp for req in batch)
+
                         self._process_batch(batch)
-                        
+
                 except Exception as e:
                     logger.error(f"Error in batch processor for {queue_key}: {e}")
                     # Continue processing other batches
-                    
+
+            if target_queue is not None:
+                while True:
+                    try:
+                        pending = target_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if not pending.future.done():
+                        pending.future.set_exception(BatchingError("RequestBatcher is shutting down"))
+
             if self.enable_logging:
                 logger.debug(f"Batch processor stopped for {queue_key}")
-        
+
         thread = threading.Thread(target=batch_processor, daemon=True)
         thread.start()
         self.batch_threads[queue_key] = thread
@@ -216,7 +231,8 @@ class RequestBatcher:
             logger.error(error_msg)
             
             for req in batch:
-                req.future.set_exception(BatchingError(error_msg))
+                if not req.future.done():
+                    req.future.set_exception(BatchingError(error_msg))
     
     def set_processor(self, processor_func):
         """
@@ -243,12 +259,8 @@ class RequestBatcher:
         try:
             # Generate key for request grouping
             queue_key = self._get_request_key(request_data)
-            
-            # Create queue and processor if needed
-            if queue_key not in self.queues:
-                self.queues[queue_key] = queue.Queue()
-                self._create_batch_processor(queue_key)
-            
+            approach = request_data.get('optillm_approach') or 'none'
+
             # Create batch request
             future = Future()
             batch_request = BatchRequest(
@@ -256,31 +268,46 @@ class RequestBatcher:
                 future=future,
                 timestamp=time.time(),
                 model=request_data.get('model', 'default'),
-                approach=request_data.get('optillm_approach')
+                approach=approach
             )
-            
+
+            # Create queue and processor atomically if needed
+            with self._lock:
+                if self._shutdown:
+                    raise BatchingError("RequestBatcher is shutting down")
+                queue_obj = self.queues.get(queue_key)
+                if queue_obj is None:
+                    queue_obj = queue.Queue()
+                    self.queues[queue_key] = queue_obj
+                    self._create_batch_processor(queue_key, queue_obj)
+
             # Add to appropriate queue
-            self.queues[queue_key].put(batch_request)
-            
+            queue_obj.put(batch_request)
+
             if self.enable_logging:
                 logger.debug(f"Added request to batch queue {queue_key}")
-            
+
             # Wait for result
             return future.result()
-            
+
+        except BatchingError:
+            raise
         except Exception as e:
             raise BatchingError(f"Failed to process request: {str(e)}")
-    
+
     def get_stats(self) -> Dict[str, Any]:
         """Get batching statistics"""
-        return self.stats.copy()
-    
+        with self._lock:
+            return self.stats.copy()
+
     def shutdown(self):
         """Shutdown the batcher and all background threads"""
-        self._shutdown = True
+        with self._lock:
+            self._shutdown = True
+            threads = list(self.batch_threads.values())
         if self.enable_logging:
             logger.info("RequestBatcher shutting down...")
-        
+
         # Wait for threads to finish
-        for thread in self.batch_threads.values():
+        for thread in threads:
             thread.join(timeout=1.0)
