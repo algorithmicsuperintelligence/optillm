@@ -103,7 +103,8 @@ class MCTS:
             value = self.simulate(node)
             self.backpropagate(node, value)
             
-        best_child = max(self.root.children, key=lambda c: c.visits)
+        # Few simulations leave several children with the same visits: the score decides between them
+        best_child = max(self.root.children, key=lambda c: (c.visits, c.value))
         logger.debug(f"Search complete. Best child node: Visits: {best_child.visits}, Value: {best_child.value}")
         return best_child.state
 
