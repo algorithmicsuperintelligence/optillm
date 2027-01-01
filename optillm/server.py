@@ -1016,6 +1016,7 @@ def _execute_completion(data: dict, messages: list, bearer_token: str) -> Comple
                 batch_request_data = {
                     'system_prompt': system_prompt,
                     'initial_query': initial_query,
+                    'messages': passthrough_messages,
                     'client': client,
                     'model': model,
                     'request_config': request_config,
@@ -1566,9 +1567,12 @@ def main():
                     contains_none = any(approach == 'none' for approach in approaches)
 
                     if operation == 'SINGLE' and approaches[0] == 'none':
-                        # Pass through the request including the n parameter
-                        result, completion_tokens = execute_single_approach(
-                            approaches[0], system_prompt, initial_query, client, model, request_config)
+                        # The provider returns a full completion, including all n choices and usage.
+                        result, _ = execute_single_approach(
+                            approaches[0], system_prompt, initial_query, client, model, request_config,
+                            messages=req_data['messages'])
+                        responses.append(result)
+                        continue
                     elif operation == 'AND' or operation == 'OR':
                         if contains_none:
                             raise ValueError("'none' approach cannot be combined with other approaches")
