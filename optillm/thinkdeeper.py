@@ -44,7 +44,10 @@ class ThinkDeeperProcessor:
         # Track thought switches
         self.thought_count = 0
         self.current_sequence = []  # Track recent tokens for sequence matching
-        self.max_sequence_length = max(len(seq) for seq in self.thought_switch_sequences)
+        self.max_sequence_length = max(
+            (len(seq) for seq in self.thought_switch_sequences),
+            default=0,
+        )
 
         for phrase, sequence in zip(self.config["thought_switch_tokens"], self.thought_switch_sequences):
             logger.debug(f"Thought switch marker '{phrase}' encoded as: {sequence}")
@@ -54,23 +57,26 @@ class ThinkDeeperProcessor:
         """Check if adding this token creates a thought switch sequence."""
         # Add new token to current sequence
         self.current_sequence.append(token)
-        
+
         # Keep only the most recent tokens that could match our sequences
         if len(self.current_sequence) > self.max_sequence_length:
             self.current_sequence = self.current_sequence[-self.max_sequence_length:]
-        
+
         # Check if current sequence ends with any thought switch sequence
         for sequence in self.thought_switch_sequences:
-            if len(sequence) <= len(self.current_sequence) and \
+            if sequence and len(sequence) <= len(self.current_sequence) and \
                self.current_sequence[-len(sequence):] == sequence:
                 return True
-        
+
         return False
-        
+
     @torch.inference_mode()
     def reasoning_effort(self, messages) -> str:
         """Generate response with ThinkDeeper's controlled thinking process"""
-        
+        self.thought_count = 0
+        self.current_sequence = []
+
+        messages = list(messages)
         messages.append({"role": "assistant", "content": f"{self.config['start_think_token']}\n{self.config['prefill']}"})
 
         tokens = self.tokenizer.apply_chat_template(
@@ -78,6 +84,14 @@ class ThinkDeeperProcessor:
             continue_final_message=True,
             return_tensors="pt"
         ).input_ids.to(self.model.device)
+
+        eos_token_id = self.model.config.eos_token_id
+        if isinstance(eos_token_id, (list, tuple, set)):
+            eos_token_ids = set(eos_token_id)
+        elif eos_token_id is not None:
+            eos_token_ids = {eos_token_id}
+        else:
+            eos_token_ids = set()
 
         kv = DynamicCache()
         n_thinking_tokens = 0
@@ -123,33 +137,35 @@ class ThinkDeeperProcessor:
                 logger.debug("Found end think token")
                 
                 # If we haven't reached minimum tokens, continue with thought transition
-                if n_thinking_tokens < self.config["min_thinking_tokens"]:
+                if n_thinking_tokens < self.config["min_thinking_tokens"] and self.config["thought_switch_tokens"]:
                     replacement = random.choice(self.config["thought_switch_tokens"])
                     logger.debug(f"Inserting thought transition: '{replacement}' (tokens: {n_thinking_tokens})")
                     response_chunks.append(replacement)
-                    replacement_tokens = self.tokenizer.encode(replacement)
+                    replacement_tokens = self.tokenizer.encode(replacement, add_special_tokens=False)
                     n_thinking_tokens += len(replacement_tokens)
                     tokens = torch.tensor([replacement_tokens]).to(tokens.device)
                     self.thought_count += 1
+                    self.current_sequence = []
                     seen_end_think = False
                     continue
 
             # Handle EOS token
-            if next_token == self.model.config.eos_token_id:
+            if next_token in eos_token_ids:
                 logger.debug("Found eos token")
                 if seen_end_think:
                     logger.debug("Reached EOS after end think token - stopping generation")
                     response_chunks.append(next_str)
                     break
-                elif n_thinking_tokens < self.config["min_thinking_tokens"]:
+                elif n_thinking_tokens < self.config["min_thinking_tokens"] and self.config["thought_switch_tokens"]:
                     # Continue with thought transition if under minimum tokens
                     replacement = random.choice(self.config["thought_switch_tokens"])
                     logger.debug(f"Inserting thought transition: '{replacement}' (tokens: {n_thinking_tokens})")
                     response_chunks.append(replacement)
-                    replacement_tokens = self.tokenizer.encode(replacement)
+                    replacement_tokens = self.tokenizer.encode(replacement, add_special_tokens=False)
                     n_thinking_tokens += len(replacement_tokens)
                     tokens = torch.tensor([replacement_tokens]).to(tokens.device)
                     self.thought_count += 1
+                    self.current_sequence = []
                     continue
                 else:
                     # Force end think token and continue generating for natural conclusion
