@@ -97,7 +97,8 @@ Ensure that the Score is a single number between 0 and 10, and the Explanation i
         rating = response_text(response, 'pvg')
         logger.debug(f"Raw rating for solution {i+1}: {rating}")
 
-        score_match = re.search(r"Score:\s*(\d+(\.\d+)?)", rating)
+        # Models often put the label or the score in bold, or keep the brackets of the requested format
+        score_match = re.search(r"Score:\s*\[?\s*(\d+(\.\d+)?)", rating.replace("*", ""))
         explanation_match = re.search(r"Explanation:\s*(.*)", rating, re.DOTALL)
 
         if score_match:
