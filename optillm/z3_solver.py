@@ -221,6 +221,12 @@ class Z3SymPySolverSystem:
 
         logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
+    def _record_completion_tokens(self, response) -> None:
+        usage = getattr(response, 'usage', None)
+        tokens = getattr(usage, 'completion_tokens', 0)
+        if isinstance(tokens, int):
+            self.solver_completion_tokens += tokens
+
     def process_query(self, query: str) -> str:
         try:
             analysis = self.analyze_query(query)
@@ -276,7 +282,7 @@ Analysis:
             response_dict = analysis_response.model_dump() if hasattr(analysis_response, 'model_dump') else analysis_response
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
-        self.solver_completion_tokens = analysis_response.usage.completion_tokens
+        self._record_completion_tokens(analysis_response)
         return response_text(analysis_response, 'z3')
 
     def generate_response(self, query: str, analysis: str, solver_result: Dict[str, Any]) -> str:
@@ -311,7 +317,7 @@ Response:
             response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
         
-        self.solver_completion_tokens = response.usage.completion_tokens
+        self._record_completion_tokens(response)
         return response_text(response, 'z3')
 
     def standard_llm_inference(self, query: str) -> str:
@@ -326,13 +332,13 @@ Response:
             "temperature": 0.1
         }
         response = self.client.chat.completions.create(**provider_request)
-        
+
         # Log provider call
         if hasattr(optillm, 'conversation_logger') and optillm.conversation_logger and self.request_id:
             response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
             optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
-        
-        self.solver_completion_tokens = response.usage.completion_tokens
+
+        self._record_completion_tokens(response)
         return response_text(response, 'z3')
 
     def extract_and_validate_expressions(self, analysis: str) -> str:
@@ -399,7 +405,7 @@ Response:
                 response_dict = response.model_dump() if hasattr(response, 'model_dump') else response
                 optillm.conversation_logger.log_provider_call(self.request_id, provider_request, response_dict)
             
-            self.solver_completion_tokens = response.usage.completion_tokens
+            self._record_completion_tokens(response)
             formulation = self.extract_and_validate_expressions(response_text(response, 'z3'))
 
         return {"status": "failed", "output": "Failed to solve after multiple attempts."}
