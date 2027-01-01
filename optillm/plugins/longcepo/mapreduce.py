@@ -106,7 +106,7 @@ def mapreduce(
         "\n\n".join(
             summaries[
                 max(0, (summary_idx - num_summaries)) : min(
-                    len(summaries) - 1, (summary_idx + num_summaries)
+                    len(summaries), (summary_idx + num_summaries + 1)
                 )
             ]
         )
