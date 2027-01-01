@@ -1,8 +1,37 @@
 import logging
+import re
+from typing import Optional
+
 import optillm
 from optillm import conversation_logger
 
 logger = logging.getLogger(__name__)
+
+RATING = re.compile(
+    r"(?P<label>(?:(?:my|the|overall|final)\s+)*(?:rating|score)\s*(?::|=|\bis\b)\s*)?"
+    r"(?P<number>\d+(?:\.\d+)?)"
+    r"(?P<scale>\s*(?:/|out\s+of)\s*10(?:\.0+)?)?"
+    r"(?![\d%]|[.,]\d|\s*(?:/|out\s+of\b|-\s*\d))",
+    re.IGNORECASE,
+)
+
+
+def parse_rating(text: str) -> Optional[float]:
+    """Read a 0 to 10 rating such as "9", "9/10" or "Rating: 9", or None if there is none."""
+    # Reasoning models may think first, sometimes without the opening tag
+    text = text.rsplit("</think>", 1)[-1].replace("*", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    match = RATING.match(text)
+    if not match:
+        return None
+    # A number without a label or a scale has to stand alone on its line: "3 errors" is not a rating
+    rest = text[match.end():].split("\n", 1)[0].strip()
+    if not match["label"] and not match["scale"] and rest not in ("", "."):
+        return None
+    return float(match["number"])
 
 def best_of_n_sampling(system_prompt: str, initial_query: str, client, model: str, n: int = 3, request_config: dict = None, request_id: str = None) -> str:
     bon_completion_tokens = 0
@@ -130,11 +159,11 @@ def best_of_n_sampling(system_prompt: str, initial_query: str, client, model: st
             logger.warning("Rating response truncated or empty, using default rating of 0")
             ratings.append(0)
         else:
-            try:
-                rating = float(rating_response.choices[0].message.content.strip())
-                ratings.append(rating)
-            except ValueError:
-                ratings.append(0)
+            rating = parse_rating(rating_response.choices[0].message.content)
+            if rating is None:
+                logger.warning("No rating found in the rating response, using default rating of 0")
+                rating = 0
+            ratings.append(rating)
         
         rating_messages = rating_messages[:-2]
     
