@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock
 
+import pytest
+
 from optillm.mcts import MCTS, DialogueState, MCTSNode
 
 
@@ -52,3 +54,38 @@ def test_search_expands_each_selected_leaf_once(monkeypatch):
     assert generated_from == ["question", "question -> next", "question -> next -> next"]
     assert mcts.root.visits == 3
     assert len(mcts.root.children[0].children) == 1
+
+
+@pytest.mark.parametrize("simulations, best", [(2, "A"), (2, "B"), (3, "C")])
+def test_search_returns_the_best_scored_of_equally_visited_answers(monkeypatch, simulations, best):
+    """With two simulations, the default, two of the three answers are tried once each."""
+    mcts = MCTS(0, 0.2, None, "test-model")
+    scored = []
+
+    def apply_action(state, action):
+        history = state.conversation_history + [{"role": "assistant", "content": action}]
+        return DialogueState("system", history, "next")
+
+    def evaluate_state(state):
+        answer = state.conversation_history[0]["content"]
+        scored.append(answer)
+        return 0.9 if answer == best else 0.1
+
+    monkeypatch.setattr("optillm.mcts.random.choice", lambda options: options[0])
+    monkeypatch.setattr(mcts, "generate_actions", lambda state: ["A", "B", "C"])
+    monkeypatch.setattr(mcts, "apply_action", apply_action)
+    monkeypatch.setattr(mcts, "evaluate_state", evaluate_state)
+
+    state = mcts.search(DialogueState("system", [], "question"), num_simulations=simulations)
+
+    assert scored == ["A", "B", "C"][:simulations]
+    assert state.conversation_history[-1]["content"] == best
+
+
+def test_search_still_prefers_the_most_visited_answer(monkeypatch):
+    mcts = MCTS(0, 0.2, None, "test-model")
+    mcts.root = make_node("root", visits=4)
+    make_node("once", mcts.root, visits=1, value=0.9)
+    often = make_node("often", mcts.root, visits=3, value=0.6)
+
+    assert mcts.search(mcts.root.state, num_simulations=0) is often.state
