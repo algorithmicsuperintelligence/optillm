@@ -417,8 +417,8 @@ def generate_completion(system_prompt: str, task: str, client: Any, model: str, 
         provider_request = {
                 "model": model,
                 "messages": messages,
-                "max_tokens": cepo_config.planning_max_tokens_step1,
-                "temperature": cepo_config.planning_temperature_step1,
+                "max_tokens": cepo_config.planning_max_tokens_step2,
+                "temperature": cepo_config.planning_temperature_step2,
                 "top_p": 1.0
                 }
 
@@ -512,8 +512,8 @@ def generate_completion(system_prompt: str, task: str, client: Any, model: str, 
     provider_request = {
                 "model": model,
                 "messages": messages,
-                "max_tokens": cepo_config.planning_max_tokens_step1,
-                "temperature": cepo_config.planning_temperature_step1,
+                "max_tokens": cepo_config.planning_max_tokens_step3,
+                "temperature": cepo_config.planning_temperature_step3,
                 "top_p": 1.0
                 }
 
@@ -549,8 +549,8 @@ def generate_completion(system_prompt: str, task: str, client: Any, model: str, 
         provider_request = {
                 "model": model,
                 "messages": messages,
-                "max_tokens": cepo_config.planning_max_tokens_step1,
-                "temperature": cepo_config.planning_temperature_step1,
+                "max_tokens": cepo_config.planning_max_tokens_step4,
+                "temperature": cepo_config.planning_temperature_step4,
                 "top_p": 1.0
                 }
 
