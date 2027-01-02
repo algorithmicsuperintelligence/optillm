@@ -102,74 +102,94 @@ class DeepConfProcessor:
         """
         # Reset confidence calculator for new trace
         self.confidence_calculator.reset()
-        
-        # Tokenize input messages
-        tokens = self.tokenizer.apply_chat_template(
+
+        # Tokenize input messages (support BatchEncoding with .input_ids or direct Tensor)
+        encoded = self.tokenizer.apply_chat_template(
             messages,
             return_tensors="pt",
             add_generation_prompt=True
-        ).input_ids.to(self.model.device)
-        
+        )
+        tokens = (encoded.input_ids if hasattr(encoded, "input_ids") else encoded).to(self.model.device)
+
         # Initialize generation state
         kv_cache = DynamicCache()
         generated_tokens = []
-        generated_text_parts = []
         token_count = 0
         terminated_early = False
-        
-        while token_count < self.config["max_tokens_per_trace"]:
-            # Forward pass
-            with torch.no_grad():
+        max_tokens = self.config["max_tokens_per_trace"]
+        min_trace_length = self.config["min_trace_length"]
+        temperature = self.config["temperature"]
+        eos_token_id = self.tokenizer.eos_token_id
+        model_device = self.model.device
+        is_cpu = model_device.type == "cpu"
+        tokens_dtype = tokens.dtype
+        next_token_buf = None if is_cpu else torch.empty((1, 1), dtype=tokens_dtype, device=model_device)
+
+        with torch.no_grad():
+            while token_count < max_tokens:
+                # Forward pass
                 outputs = self.model(input_ids=tokens, past_key_values=kv_cache, use_cache=True)
                 logits = outputs.logits[0, -1, :]  # Get logits for last token
                 kv_cache = outputs.past_key_values
-            
-            # Calculate confidence for current token
-            token_confidence = self.confidence_calculator.add_token_confidence(logits)
-            
-            # Check for early termination (only after minimum trace length)
-            if (use_early_termination and 
-                token_count >= self.config["min_trace_length"] and
-                self.confidence_threshold is not None):
-                
-                current_group_confidence = self.confidence_calculator.get_current_group_confidence()
-                if (current_group_confidence is not None and 
-                    current_group_confidence < self.confidence_threshold):
-                    logger.debug(f"Early termination at token {token_count}, "
-                               f"confidence: {current_group_confidence:.4f} < {self.confidence_threshold:.4f}")
-                    terminated_early = True
+
+                # Calculate confidence for current token
+                self.confidence_calculator.add_token_confidence(logits)
+
+                # Check for early termination (only after minimum trace length)
+                if (use_early_termination and
+                    token_count >= min_trace_length and
+                    self.confidence_threshold is not None):
+
+                    current_group_confidence = self.confidence_calculator.get_current_group_confidence()
+                    if (current_group_confidence is not None and
+                        current_group_confidence < self.confidence_threshold):
+                        logger.debug(f"Early termination at token {token_count}, "
+                                   f"confidence: {current_group_confidence:.4f} < {self.confidence_threshold:.4f}")
+                        terminated_early = True
+                        break
+
+                # Sample next token via exact inverse-CDF categorical draw
+                # (avoids O(V) torch.multinomial CPU bottleneck).
+                if temperature > 0.0:
+                    scaled_logits = logits if temperature == 1.0 else logits / temperature
+                    probs = torch.softmax(scaled_logits, dim=-1)
+                    cdf = torch.cumsum(probs, dim=-1)
+                    u = torch.rand((), dtype=cdf.dtype, device=cdf.device) * cdf[-1]
+                    next_token = int(
+                        torch.searchsorted(cdf, u, right=True).clamp_(max=probs.shape[-1] - 1).item()
+                    )
+                else:
+                    next_token = int(torch.argmax(logits).item())
+
+                # Check for EOS
+                if next_token == eos_token_id:
                     break
-            
-            # Sample next token
-            probs = torch.softmax(logits / self.config["temperature"], dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1).item()
-            
-            # Check for EOS
-            if next_token == self.tokenizer.eos_token_id:
-                break
-            
-            # Add token to generation
-            generated_tokens.append(next_token)
-            token_text = self.tokenizer.decode([next_token])
-            generated_text_parts.append(token_text)
-            
-            # Update tokens for next iteration
-            tokens = torch.tensor([[next_token]]).to(self.model.device)
-            token_count += 1
-        
-        # Compile results
-        generated_text = "".join(generated_text_parts)
+
+                # Add token to generation (decode once at the end to avoid per-token
+                # FFI overhead and multi-byte UTF-8/BPE boundary corruption)
+                generated_tokens.append(next_token)
+
+                # Update tokens for next iteration
+                if next_token_buf is not None:
+                    next_token_buf.fill_(next_token)
+                    tokens = next_token_buf
+                else:
+                    tokens = torch.tensor([[next_token]], dtype=tokens_dtype)
+                token_count += 1
+
+        # Decode the full generated token sequence once
+        generated_text = self.tokenizer.decode(generated_tokens) if generated_tokens else ""
         confidence_stats = self.confidence_calculator.get_trace_statistics()
-        
+
         trace_result = TraceResult(generated_tokens, generated_text, confidence_stats)
         trace_result.terminated_early = terminated_early
-        
+
         self.total_tokens_used += token_count
-        
+
         logger.debug(f"Generated trace: {token_count} tokens, "
                     f"avg confidence: {confidence_stats['average_confidence']:.4f}, "
                     f"early termination: {terminated_early}")
-        
+
         return trace_result
     
     def run_warmup_phase(self, messages: List[Dict[str, str]]) -> None:
@@ -320,7 +340,7 @@ class DeepConfProcessor:
         metric = self.config["confidence_metric"]
         voting_traces = [
             trace for trace in self.warmup_traces
-            if trace.confidence_stats[metric] >= self.confidence_threshold
+            if self.confidence_threshold is None or trace.confidence_stats[metric] >= self.confidence_threshold
         ] + self.online_traces
         final_answer, voting_stats = self.weighted_majority_vote(
             voting_traces or all_traces
