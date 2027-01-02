@@ -54,21 +54,14 @@ def _is_blocked_host(url: str) -> bool:
         # Unresolvable or malformed hosts are blocked
         return True
 
+URL_PATTERN = re.compile(r'https?://[^\s\'"]+')
+
+def clean_url(url: str) -> str:
+    # Drop quotes, brackets and sentence punctuation that follow a URL in prose
+    return re.sub(r'[.,;:!?\'\"\)\]]+$', '', url)
+
 def extract_urls(text: str) -> List[str]:
-    # Updated regex pattern to be more precise
-    url_pattern = re.compile(r'https?://[^\s\'"]+')
-    
-    # Find all matches
-    urls = url_pattern.findall(text)
-    
-    # Clean up the URLs
-    cleaned_urls = []
-    for url in urls:
-        # Remove trailing punctuation and quotes
-        url = re.sub(r'[,\'\"\)\]]+$', '', url)
-        cleaned_urls.append(url)
-    
-    return cleaned_urls
+    return [clean_url(url) for url in URL_PATTERN.findall(text)]
 
 def fetch_webpage_content(url: str, max_length: int = 100000, verify_ssl: Optional[bool] = None, cert_path: Optional[str] = None) -> str:
     try:
@@ -179,13 +172,18 @@ def fetch_webpage_content(url: str, max_length: int = 100000, verify_ssl: Option
         return f"Error fetching content: {str(e)}"
 
 def run(system_prompt, initial_query: str, client=None, model=None) -> Tuple[str, int]:
-    urls = extract_urls(initial_query)
-    # print(urls)
-    modified_query = initial_query
+    annotated = set()
 
-    for url in urls:
+    # Substitute match by match: str.replace would also rewrite longer URLs that
+    # start with this one, and repeated URLs would get nested copies
+    def add_content(match: re.Match) -> str:
+        url = clean_url(match.group(0))
+        if url in annotated:
+            return match.group(0)
+        annotated.add(url)
         content = fetch_webpage_content(url)
         domain = urlparse(url).netloc
-        modified_query = modified_query.replace(url, f"{url} [Content from {domain}: {content}]")
-    # print(modified_query)
-    return modified_query, 0
+        trailing = match.group(0)[len(url):]
+        return f"{url} [Content from {domain}: {content}]{trailing}"
+
+    return URL_PATTERN.sub(add_content, initial_query), 0
