@@ -3,9 +3,10 @@ import torch.nn.functional as F
 from transformers import PreTrainedModel, PreTrainedTokenizer
 from typing import List, Tuple, Dict, Optional
 import logging
+import math
 
 # Set up logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 # Device selection
 if torch.backends.mps.is_available():
@@ -15,44 +16,79 @@ elif torch.cuda.is_available():
 else:
     device = torch.device("cpu")
 
-logging.info(f"Using device: {device}")
+logger.info(f"Using device: {device}")
 
 LN_2 = 0.69314718056  # ln(2)
+_INV_LN_2 = 1.0 / math.log(2.0)
+_INV_LN_2_SQ = _INV_LN_2 * _INV_LN_2
+
+
+def _varentropy_and_stats(
+    logits: torch.Tensor, axis: int = -1
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute base-2 entropy, varentropy, and log-sum-exp with minimal full-vocab allocations."""
+    can_inplace = not (torch.is_grad_enabled() and logits.requires_grad)
+    log_probs = F.log_softmax(logits, dim=axis)
+    # Extract logsumexp(logits) in O(B) before in-place reuse of log_probs.
+    lse = (logits.narrow(axis, 0, 1) - log_probs.narrow(axis, 0, 1)).squeeze(axis)
+    probs = torch.exp(log_probs)
+    entropy_nats = -(probs * log_probs).sum(dim=axis)
+    entropy = entropy_nats * _INV_LN_2
+
+    if can_inplace:
+        log_probs.add_(entropy_nats.unsqueeze(axis))
+        log_probs.mul_(log_probs)
+        probs.mul_(log_probs)
+        varentropy = probs.sum(dim=axis) * _INV_LN_2_SQ
+    else:
+        diff = log_probs + entropy_nats.unsqueeze(axis)
+        varentropy = (probs * (diff * diff)).sum(dim=axis) * _INV_LN_2_SQ
+
+    return entropy, varentropy, lse
+
 
 def calculate_varentropy_logsoftmax(logits: torch.Tensor, axis: int = -1) -> Tuple[torch.Tensor, torch.Tensor]:
-    log_probs = F.log_softmax(logits, dim=axis)
-    probs = torch.exp(log_probs)
-    entropy = -torch.sum(probs * log_probs, dim=axis) / LN_2  # Convert to base-2
-    varentropy = torch.sum(probs * (log_probs / LN_2 + entropy.unsqueeze(-1))**2, dim=axis)
+    entropy, varentropy, _ = _varentropy_and_stats(logits, axis=axis)
     return entropy, varentropy
+
 
 def calculate_attention_metrics(attention_weights: torch.Tensor) -> Dict[str, torch.Tensor]:
     attention_probs = attention_weights
     # Keep the logarithm floor representable for float16 attention.
     if attention_probs.dtype == torch.float16:
         attention_probs = attention_probs.float()
-    
-    # Calculate entropy
-    attn_entropy = -torch.sum(attention_probs * torch.log2(torch.clamp(attention_probs, 1e-10, 1.0)), dim=-1)
-    
+
+    can_inplace = not (torch.is_grad_enabled() and attention_probs.requires_grad)
+    clamped = torch.clamp(attention_probs, 1e-10, 1.0)
+    if can_inplace:
+        torch.log(clamped, out=clamped)
+        log_probs = clamped
+    else:
+        log_probs = torch.log(clamped)
+
+    # Calculate entropy using a single clamp + log pass shared with interaction_strength
+    attn_entropy = -(attention_probs * log_probs).sum(dim=-1) * _INV_LN_2
+
     # Calculate variance of entropy with unbiased=False to avoid df issues
     # Also add a check for singleton dimensions
     if attn_entropy.size(-1) > 1:
         attn_varentropy = torch.var(attn_entropy, dim=-1, unbiased=False)
     else:
         attn_varentropy = torch.zeros_like(attn_entropy)
-    
-    attn_varentropy = torch.where(torch.isnan(attn_varentropy), 
-                                 torch.zeros_like(attn_varentropy), 
-                                 attn_varentropy)
-    
-    # Rest remains the same
+
+    attn_varentropy = torch.nan_to_num(attn_varentropy, nan=0.0)
+
     mean_attention = torch.mean(attention_probs, dim=1)
-    agreement = torch.mean(torch.abs(attention_probs - mean_attention.unsqueeze(1)), dim=(1, 2))
-    
-    attention_scores_proxy = torch.log(torch.clamp(attention_probs, 1e-10, 1.0))
-    interaction_strength = torch.mean(torch.abs(attention_scores_proxy), dim=(1, 2, 3))
-    
+    diff = attention_probs - mean_attention.unsqueeze(1)
+    if can_inplace:
+        diff.abs_()
+        agreement = torch.mean(diff, dim=(1, 2))
+        log_probs.abs_()
+        interaction_strength = torch.mean(log_probs, dim=(1, 2, 3))
+    else:
+        agreement = torch.mean(torch.abs(diff), dim=(1, 2))
+        interaction_strength = torch.mean(torch.abs(log_probs), dim=(1, 2, 3))
+
     return {
         "attn_entropy": torch.mean(attn_entropy),
         "attn_varentropy": torch.mean(attn_varentropy),
@@ -60,70 +96,108 @@ def calculate_attention_metrics(attention_weights: torch.Tensor) -> Dict[str, to
         "interaction_strength": interaction_strength
     }
 
-def _sample(logits: torch.Tensor, temperature=0.666, top_p=0.90, top_k=27, min_p: float = 0.0, generator: torch.Generator = None) -> torch.Tensor:
-    bsz = logits.shape[0]
+
+def _prepare_sampling_distribution(
+    logits: torch.Tensor,
+    temperature: float = 0.666,
+    top_p: float = 0.90,
+    top_k: int = 27,
+    min_p: float = 0.0,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Build the filtered top-k/top-p/min-p sampling distribution."""
     logit = logits[:, -1]
     probs = F.softmax(logit / temperature, dim=-1)
+    k = min(top_k, probs.shape[-1])
 
-    if min_p > 0.0:
-        # Drop tokens below min_p times the most likely token's probability
-        p_max = torch.max(probs, dim=-1, keepdim=True).values
-        probs = probs.masked_fill(probs < (min_p * p_max), 0.0)
+    # Since probs >= 0, masking entries below min_p * p_max to 0 before topk is
+    # identical to masking the descending top-k slice after topk, avoiding a
+    # full-vocabulary masked_fill allocation.
+    p_max = torch.max(probs, dim=-1, keepdim=True).values if min_p > 0.0 else None
+    probs_sort, probs_idx = torch.topk(probs, k=k)
+    if p_max is not None:
+        probs_sort = probs_sort.masked_fill(probs_sort < (min_p * p_max), 0.0)
 
     # Nucleus over the top-k tokens in descending order: keep each token until
     # the probability of the tokens before it exceeds top_p, which always
     # keeps the most likely token and removes the least likely tail.
-    probs_sort, probs_idx = torch.topk(probs, k=min(top_k, probs.shape[-1]))
     probs_sum = torch.cumsum(probs_sort, dim=-1)
     probs_sort = probs_sort.masked_fill(probs_sum - probs_sort > top_p, 0.0)
     probs_sort = probs_sort / torch.sum(probs_sort, dim=-1, keepdim=True)
+    return probs_sort, probs_idx
+
+
+def _sample(logits: torch.Tensor, temperature=0.666, top_p=0.90, top_k=27, min_p: float = 0.0, generator: torch.Generator = None) -> torch.Tensor:
+    bsz = logits.shape[0]
+    probs_sort, probs_idx = _prepare_sampling_distribution(
+        logits, temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p
+    )
     next_token = torch.multinomial(probs_sort, 1, generator=generator)
     next_token_g = torch.gather(probs_idx, -1, next_token.reshape(bsz, 1).to(torch.int64))
     return next_token_g.to(torch.int32)
 
-def adaptive_sample(logits: torch.Tensor, metrics: Dict[str, torch.Tensor],
-                    gen_tokens: torch.Tensor, n_samples: int,
-                    base_temp: float = 0.666, base_top_p: float = 0.90, base_top_k: int = 40, base_min_p: float = 0.03,
-                    generator: torch.Generator = None) -> torch.Tensor:
+
+def adaptive_sample(
+    logits: torch.Tensor,
+    metrics: Dict[str, torch.Tensor],
+    gen_tokens: torch.Tensor,
+    n_samples: int,
+    base_temp: float = 0.666,
+    base_top_p: float = 0.90,
+    base_top_k: int = 40,
+    base_min_p: float = 0.03,
+    generator: torch.Generator = None,
+    _lse: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
     logits_uncertainty = metrics["logits_entropy"] + metrics["logits_varentropy"]
     attn_uncertainty = metrics["attn_entropy"] + metrics["attn_varentropy"]
+    agreement_val = metrics["agreement"].item()
+    interaction_strength_val = metrics["interaction_strength"].item()
 
     temperature = base_temp * (1 + 0.3 * logits_uncertainty + 0.2 * attn_uncertainty - 0.2 * metrics["agreement"])
     top_p = torch.clamp(base_top_p * (1 + 0.1 * metrics["attn_varentropy"]), 0.1, 1.0)
-    top_k = int(torch.clamp(
-        torch.round(torch.tensor(base_top_k) * (1 + 0.3 * metrics["interaction_strength"].item() - 0.2 * metrics["agreement"].item())),
-        min=1,
-        max=100
-    ).item())
+    top_k = max(1, min(100, round(base_top_k * (1.0 + 0.3 * interaction_strength_val - 0.2 * agreement_val))))
     min_p = torch.clamp(base_min_p * (1 - 0.5 * logits_uncertainty), 0.01, 0.5)
 
-    # Convert tensor values to Python scalars for logging
-    logging.debug(f"Adaptive sampling params: temp={temperature.item():.3f}, top_p={top_p.item():.3f}, top_k={top_k}, min_p={min_p.item():.3f}")
+    temp_val = temperature.item()
+    top_p_val = top_p.item()
+    min_p_val = min_p.item()
 
-    samples = []
-    for _ in range(n_samples):
-        sample = _sample(logits, temperature=temperature.item(), top_p=top_p.item(), top_k=top_k, min_p=min_p.item(), generator=generator)
-        samples.append(sample)
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(f"Adaptive sampling params: temp={temp_val:.3f}, top_p={top_p_val:.3f}, top_k={top_k}, min_p={min_p_val:.3f}")
 
-    def score_sample(sample):
-        sample_flat = sample.flatten().to(torch.long)
-        one_hot = F.one_hot(sample_flat, logits.shape[-1])
-        log_probs = F.log_softmax(logits, dim=-1).view(-1, logits.shape[-1])
-        log_prob = torch.sum(log_probs * one_hot)
-        
-        confidence_score = (
-            (1 - metrics["logits_entropy"]) * 0.1 +
-            (1 - metrics["attn_entropy"]) * 0.2 +
-            (1 - metrics["logits_varentropy"]) * 0.3 +
-            (1 - metrics["attn_varentropy"]) * 0.4 +
-            metrics["agreement"] * 0.5 +
-            metrics["interaction_strength"] * 0.6
-        )
-        return log_prob + confidence_score
+    # Prepare the filtered distribution once and reuse it across all n_samples draws.
+    probs_sort, probs_idx = _prepare_sampling_distribution(
+        logits, temperature=temp_val, top_p=top_p_val, top_k=top_k, min_p=min_p_val
+    )
 
-    sample_scores = torch.stack([score_sample(sample) for sample in samples])
+    sampled_ranks = torch.cat(
+        [torch.multinomial(probs_sort, 1, generator=generator) for _ in range(n_samples)],
+        dim=-1,
+    )
+    sampled_token_ids = torch.gather(probs_idx, -1, sampled_ranks)
+
+    # Score all candidate tokens with O(B) gather on the last-token log-probabilities.
+    last_logits = logits[:, -1, :]
+    if _lse is not None:
+        sampled_logits = torch.gather(last_logits, -1, sampled_token_ids)
+        lse_last = _lse[:, -1:] if _lse.ndim >= 2 else _lse
+        log_probs_sum = (sampled_logits - lse_last).sum(dim=0)
+    else:
+        last_log_probs = F.log_softmax(last_logits, dim=-1)
+        log_probs_sum = torch.gather(last_log_probs, -1, sampled_token_ids).sum(dim=0)
+
+    confidence_score = (
+        (1 - metrics["logits_entropy"]) * 0.1 +
+        (1 - metrics["attn_entropy"]) * 0.2 +
+        (1 - metrics["logits_varentropy"]) * 0.3 +
+        (1 - metrics["attn_varentropy"]) * 0.4 +
+        metrics["agreement"] * 0.5 +
+        metrics["interaction_strength"] * 0.6
+    )
+    sample_scores = log_probs_sum + confidence_score
     best_sample_idx = torch.argmax(sample_scores)
-    return samples[best_sample_idx]
+    return sampled_token_ids[:, best_sample_idx:best_sample_idx + 1].to(torch.int32)
+
 
 def entropy_decode(
     model: PreTrainedModel,
@@ -134,10 +208,13 @@ def entropy_decode(
     top_p: float = 0.90,
     top_k: int = 27,
     min_p: float = 0.03,
-    generator: torch.Generator = torch.Generator(device=device).manual_seed(1337)
+    generator: Optional[torch.Generator] = None
 ) -> str:
     model.to(device)
-    logging.info("Starting entropy decoding")
+    logger.info("Starting entropy decoding")
+
+    if generator is None:
+        generator = torch.Generator(device=device).manual_seed(1337)
 
     if hasattr(tokenizer, 'chat_template') and tokenizer.chat_template:
         input_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
@@ -145,33 +222,39 @@ def entropy_decode(
         input_text = "\n".join([f"{msg['role']}: {msg['content']}" for msg in messages])
         input_text += "\nassistant:"
 
-    input_ids = tokenizer.encode(input_text, return_tensors="pt").to(device)
-    attention_mask = torch.ones_like(input_ids).to(device)
+    prompt_ids = tokenizer.encode(input_text, return_tensors="pt").to(device)
+    input_ids = prompt_ids
+    bsz = prompt_ids.shape[0]
+    prompt_len = prompt_ids.shape[1]
+    attention_mask_buf = torch.ones((bsz, prompt_len + max_new_tokens), dtype=prompt_ids.dtype, device=device)
 
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
     generated_tokens = []
-    gen_tokens = input_ids
+    last_token_id: Optional[int] = None
     past_key_values = None
-    stop = torch.tensor([tokenizer.eos_token_id], device=device, dtype=torch.int32)
+    eos_token_id = tokenizer.eos_token_id
+    cur_len = prompt_len
+    debug_enabled = logger.isEnabledFor(logging.DEBUG)
 
     for step in range(max_new_tokens):
-        logging.debug(f"Generation step: {step + 1}")
+        if debug_enabled:
+            logger.debug(f"Generation step: {step + 1}")
         with torch.no_grad():
             outputs = model(
-                input_ids if past_key_values is None else input_ids[:, -1:],
-                attention_mask=attention_mask,
+                prompt_ids if past_key_values is None else input_ids,
+                attention_mask=attention_mask_buf[:, :cur_len],
                 past_key_values=past_key_values,
                 use_cache=True,
                 output_attentions=True,
             )
-            
+
         logits = outputs.logits[:, -1:, :]
         attention_scores = outputs.attentions[-1]
         past_key_values = outputs.past_key_values
 
-        entropy, varentropy = calculate_varentropy_logsoftmax(logits)
+        entropy, varentropy, lse = _varentropy_and_stats(logits)
         attention_metrics = calculate_attention_metrics(attention_scores)
         metrics = {
             "logits_entropy": entropy,
@@ -179,57 +262,67 @@ def entropy_decode(
             **attention_metrics
         }
 
-        logging.debug(f"Metrics: entropy={entropy.item():.3f}, varentropy={varentropy.item():.3f}")
+        if debug_enabled:
+            logger.debug(f"Metrics: entropy={entropy.item():.3f}, varentropy={varentropy.item():.3f}")
 
         if entropy < 0.1 and varentropy < 0.1:
             next_token = torch.argmax(logits[:, -1], dim=-1, keepdim=True).to(torch.int32)
-            logging.debug("Using greedy sampling")
+            if debug_enabled:
+                logger.debug("Using greedy sampling")
         elif entropy > 3.0 and varentropy < 0.1:
-            if not torch.isin(gen_tokens[:,-1], torch.tensor([2564], device=device)).any():
+            if last_token_id != 2564:
                 next_token = torch.tensor([[2564]], dtype=torch.int32, device=device)
-                logging.debug("Inserting clarification token")
+                if debug_enabled:
+                    logger.debug("Inserting clarification token")
             else:
                 temp_adj = 1.3 + 0.2 * attention_metrics["attn_entropy"].item()
                 next_token = _sample(logits, temperature=min(1.5, temperature * temp_adj), top_p=top_p, top_k=top_k, min_p=min_p, generator=generator)
-                logging.debug(f"Using adjusted temperature sampling: {temp_adj:.3f}")
+                if debug_enabled:
+                    logger.debug(f"Using adjusted temperature sampling: {temp_adj:.3f}")
         elif entropy < 5.0 and varentropy > 5.0:
             temp_adj = 1.2 + 0.3 * attention_metrics["interaction_strength"].item()
             top_k_adj = max(5, int(top_k * (1 + 0.5 * (1 - attention_metrics["agreement"].item()))))
             next_token = _sample(logits, temperature=min(1.5, temperature * temp_adj), top_p=top_p, top_k=top_k_adj, min_p=min_p, generator=generator)
-            logging.debug(f"Using exploration sampling: temp={temp_adj:.3f}, top_k={top_k_adj}")
+            if debug_enabled:
+                logger.debug(f"Using exploration sampling: temp={temp_adj:.3f}, top_k={top_k_adj}")
         elif entropy > 5.0 and varentropy > 5.0:
             temp_adj = 2.0 + 0.5 * attention_metrics["attn_varentropy"].item()
             top_p_adj = max(0.5, top_p - 0.2 * attention_metrics["attn_entropy"].item())
             next_token = _sample(logits, temperature=max(2.0, temperature * temp_adj), top_p=top_p_adj, top_k=top_k, min_p=min_p, generator=generator)
-            logging.debug(f"Using high uncertainty sampling: temp={temp_adj:.3f}, top_p={top_p_adj:.3f}")
+            if debug_enabled:
+                logger.debug(f"Using high uncertainty sampling: temp={temp_adj:.3f}, top_p={top_p_adj:.3f}")
         else:
             next_token = adaptive_sample(
                 logits,
                 metrics,
-                gen_tokens,
+                prompt_ids,
                 n_samples=5,
                 base_temp=temperature,
                 base_top_p=top_p,
                 base_top_k=top_k,
                 base_min_p=min_p,
-                generator=generator
+                generator=generator,
+                _lse=lse,
             )
-            logging.debug("Using adaptive sampling")
+            if debug_enabled:
+                logger.debug("Using adaptive sampling")
 
-        generated_tokens.append(next_token.item())
-        gen_tokens = torch.cat((gen_tokens, next_token), dim=1)
-        input_ids = torch.cat([input_ids, next_token], dim=-1)
-        attention_mask = torch.cat([attention_mask, torch.ones((1, 1), device=device, dtype=torch.long)], dim=-1)
+        next_token_id = next_token.item()
+        generated_tokens.append(next_token_id)
+        last_token_id = next_token_id
+        input_ids = next_token.to(dtype=prompt_ids.dtype)
+        cur_len += 1
 
-        logging.debug(f"Generated token: {tokenizer.decode([next_token.item()])}")
+        if debug_enabled:
+            logger.debug(f"Generated token: {tokenizer.decode([next_token_id])}")
 
-        if torch.isin(next_token, stop).any():
-            logging.info("Reached stop token. Ending generation.")
+        if next_token_id == eos_token_id:
+            logger.info("Reached stop token. Ending generation.")
             break
 
     generated_text = tokenizer.decode(generated_tokens, skip_special_tokens=True)
-    logging.info("Finished entropy decoding")
-    logging.info(f"Generated text: {generated_text}")
+    logger.info("Finished entropy decoding")
+    logger.info(f"Generated text: {generated_text}")
 
     return generated_text
 
