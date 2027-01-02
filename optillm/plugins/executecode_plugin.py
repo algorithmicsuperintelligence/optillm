@@ -69,7 +69,12 @@ def should_execute_request_code(query: str) -> bool:
     return any(keyword in query.lower() for keyword in keywords)
 
 def run(system_prompt: str, initial_query: str, client, model: str) -> Tuple[str, int]:
-    query, request_code = extract_python_code(initial_query)[0] if extract_python_code(initial_query) else (initial_query, "")
+    extracted_code = extract_python_code(initial_query)
+    if extracted_code:
+        request_code = extracted_code[0]
+        query = re.sub(r'```python\s*.*?\s*```', '', initial_query, flags=re.DOTALL).strip()
+    else:
+        query, request_code = initial_query, ""
     
     if should_execute_request_code(query) and request_code:
         # Execute code from the request
