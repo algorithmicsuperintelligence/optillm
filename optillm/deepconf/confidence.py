@@ -7,6 +7,8 @@ Implements various confidence metrics based on token-level probabilities:
 - Group Confidence: Sliding window averages
 """
 
+import heapq
+import math
 import torch
 import torch.nn.functional as F
 import numpy as np
@@ -15,15 +17,16 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
 class ConfidenceCalculator:
     """
     Calculates various confidence metrics for token-level assessment.
     """
-    
+
     def __init__(self, window_size: int = 2048, top_k: int = 5):
         """
         Initialize the confidence calculator.
-        
+
         Args:
             window_size: Size of sliding window for group confidence
             top_k: Number of top tokens for token confidence calculation
@@ -32,107 +35,149 @@ class ConfidenceCalculator:
         self.top_k = top_k
         self.token_confidences = []
         self.group_confidences = []
-        
+        self._window_sum = 0.0
+        self._window_tracked_len = 0
+        self._trace_sum = 0.0
+        self._trace_tracked_len = 0
+
     def reset(self):
         """Reset internal state for new trace."""
         self.token_confidences = []
         self.group_confidences = []
-    
+        self._window_sum = 0.0
+        self._window_tracked_len = 0
+        self._trace_sum = 0.0
+        self._trace_tracked_len = 0
+
     def calculate_token_entropy(self, logits: torch.Tensor) -> float:
         """
         Calculate token entropy: H = -∑P(j) log P(j)
-        
+
         Args:
             logits: Raw logits tensor for current token position
-            
+
         Returns:
             Token entropy value
         """
-        probs = F.softmax(logits, dim=-1)
+        # Single log_softmax pass instead of separate softmax + log_softmax.
         log_probs = F.log_softmax(logits, dim=-1)
-        
-        # Calculate entropy: -∑P(j) log P(j)
+        probs = log_probs.exp()
+        if not (torch.is_grad_enabled() and logits.requires_grad):
+            log_probs.mul_(probs)
+            return float(-log_probs.sum().item())
         entropy = -(probs * log_probs).sum().item()
-        
-        return entropy
-    
+        return float(entropy)
+
     def calculate_token_confidence(self, logits: torch.Tensor, k: Optional[int] = None) -> float:
         """
         Calculate token confidence: C = -(1/k) ∑log P(j) for top-k tokens
-        
+
+        Uses the exact identity -(1/k) ∑(z_i - logsumexp(z)) = logsumexp(z) - (1/k) ∑z_i
+        to avoid materializing a full-vocabulary log_softmax tensor.
+
         Args:
             logits: Raw logits tensor for current token position
             k: Number of top tokens to consider (default: self.top_k)
-            
+
         Returns:
             Token confidence value
         """
         if k is None:
             k = self.top_k
-            
-        log_probs = F.log_softmax(logits, dim=-1)
-        
-        # Get top-k log probabilities
-        top_log_probs, _ = torch.topk(log_probs, k=k)
-        
-        # Calculate confidence: -(1/k) ∑log P(j)
-        confidence = -top_log_probs.mean().item()
-        
-        return confidence
-    
+
+        vocab_size = logits.shape[-1]
+        if k <= 0 or vocab_size == 0:
+            return 0.0
+        k_eff = min(k, vocab_size)
+
+        # On CPU for contiguous 1-D float32/float64 tensors without autograd,
+        # O(V) Introselect via np.partition avoids O(V log k) torch.topk overhead
+        # and full-vocabulary log_softmax allocation while remaining exact.
+        if (
+            logits.device.type == "cpu"
+            and logits.ndim == 1
+            and logits.is_contiguous()
+            and logits.dtype in (torch.float32, torch.float64)
+            and not (torch.is_grad_enabled() and logits.requires_grad)
+        ):
+            arr = logits.numpy()
+            top_mean = float(np.partition(arr, vocab_size - k_eff)[vocab_size - k_eff:].mean())
+            return float(torch.logsumexp(logits, dim=-1).item()) - top_mean
+
+        top_vals, _ = torch.topk(logits, k=k_eff, dim=-1)
+        lse = torch.logsumexp(logits, dim=-1)
+        if logits.ndim == 1:
+            confidence = lse - top_vals.mean()
+        else:
+            confidence = (lse - top_vals.mean(dim=-1)).mean()
+        return float(confidence.item())
+
     def add_token_confidence(self, logits: torch.Tensor) -> float:
         """
         Add a new token's confidence and update group statistics.
-        
+
         Args:
             logits: Raw logits tensor for current token position
-            
+
         Returns:
             Token confidence value
         """
         confidence = self.calculate_token_confidence(logits)
         self.token_confidences.append(confidence)
-        
-        # Update group confidence if we have enough tokens
-        if len(self.token_confidences) >= self.window_size:
+        n = len(self.token_confidences)
+
+        # Maintain O(1) running trace and sliding-window sums.
+        if self._trace_tracked_len == n - 1:
+            self._trace_sum += confidence
+        else:
+            self._trace_sum = math.fsum(self.token_confidences)
+        self._trace_tracked_len = n
+
+        # Update group confidence in O(1) once the sliding window is full.
+        if n >= self.window_size:
             self._update_group_confidence()
-            
+
         return confidence
-    
+
     def _update_group_confidence(self):
-        """Update group confidence based on current sliding window."""
-        if len(self.token_confidences) < self.window_size:
+        """Update group confidence based on current sliding window in O(1)."""
+        n = len(self.token_confidences)
+        if n < self.window_size:
             return
-            
-        # Calculate group confidence for current window
-        start_idx = len(self.token_confidences) - self.window_size
-        window_confidences = self.token_confidences[start_idx:]
-        group_confidence = np.mean(window_confidences)
-        
-        self.group_confidences.append(group_confidence)
-    
+
+        if self._window_tracked_len == n - 1 and n > self.window_size:
+            self._window_sum += self.token_confidences[-1] - self.token_confidences[n - 1 - self.window_size]
+        else:
+            self._window_sum = math.fsum(self.token_confidences[n - self.window_size:])
+        self._window_tracked_len = n
+
+        self.group_confidences.append(float(self._window_sum / self.window_size))
+
     def get_current_group_confidence(self) -> Optional[float]:
         """
         Get the most recent group confidence.
-        
+
         Returns:
             Most recent group confidence or None if not available
         """
         if not self.group_confidences:
             return None
         return self.group_confidences[-1]
-    
+
     def get_average_trace_confidence(self) -> float:
         """
         Calculate average confidence across all tokens in the trace.
-        
+
         Returns:
             Average confidence value
         """
-        if not self.token_confidences:
+        n = len(self.token_confidences)
+        if n == 0:
             return 0.0
-        return np.mean(self.token_confidences)
-    
+        if self._trace_tracked_len == n:
+            return float(self._trace_sum / n)
+        return float(math.fsum(self.token_confidences) / n)
+
     def _trace_group_confidences(self) -> List[float]:
         """
         Group confidences of the whole trace. A trace shorter than the window
@@ -145,25 +190,23 @@ class ConfidenceCalculator:
         if self.group_confidences:
             return self.group_confidences
         if self.token_confidences:
-            return [float(np.mean(self.token_confidences))]
+            return [self.get_average_trace_confidence()]
         return []
 
     def get_bottom_10_percent_confidence(self) -> float:
         """
         Calculate average confidence of bottom 10% groups.
-        
+
         Returns:
             Bottom 10% group confidence
         """
         group_confidences = self._trace_group_confidences()
         if not group_confidences:
             return 0.0
-            
+
         num_bottom = max(1, len(group_confidences) // 10)
-        sorted_confidences = sorted(group_confidences)
-        bottom_confidences = sorted_confidences[:num_bottom]
-        
-        return np.mean(bottom_confidences)
+        bottom_confidences = heapq.nsmallest(num_bottom, group_confidences)
+        return float(math.fsum(bottom_confidences) / num_bottom)
     
     def get_lowest_group_confidence(self) -> float:
         """
